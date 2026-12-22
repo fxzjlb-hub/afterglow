@@ -40,17 +40,32 @@
       { name: '乌鲁木齐', admin1: '新疆维吾尔自治区', country: '中国', countryCode: 'CN', latitude: 43.8256, longitude: 87.6168, timezone: 'Asia/Urumqi' },
     ],
 
+    // 可选国内边缘反代域名（方案 2：留空直连，填写后自动加速 Open-Meteo / wttr / RainViewer）
+    // 例：'https://api-proxy.yourdomain.com'（详见 proxy/worker.js）
+    apiProxyBase: '',
+
     // API 端点（均免费无 Key，原生支持 CORS）
     endpoints: {
       weather: 'https://api.open-meteo.com/v1/forecast',
       airQuality: 'https://air-quality-api.open-meteo.com/v1/air-quality',
       geocoding: 'https://geocoding-api.open-meteo.com/v1/search',
       wttr: 'https://wttr.in',
-      // 光污染地图与底图瓦片（均免费无 Key、无水印、支持 CORS）
+      // 光污染地图与底图瓦片（国内优先：高德 / ArcGIS + 本地中国区光污染切片）
       tiles: {
+        amapBasemap: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+        arcgisDarkBase: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+        arcgisDarkRef: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
         osmBasemap: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        localLpTiles: 'assets/lp/tile_{z}_{x}_{y}.png',
         lorenz2025: 'https://djlorenz.github.io/astronomy/image_tiles/tiles2025/tile_{z}_{x}_{y}.png',
         nasaViirs: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',
+      },
+      // 已内置到本地 assets/lp/ 的中国及周边 Lorenz 2025 瓦片范围 [xMin, xMax, yMin, yMax]
+      localLpBounds: {
+        3: [5, 7, 2, 3],
+        4: [11, 14, 5, 7],
+        5: [22, 28, 10, 14],
+        6: [44, 56, 20, 29],
       },
     },
 
@@ -102,13 +117,15 @@
     afterglowTrendDays: 4,
     airForecastDays: 6, // CAMS 全球气溶胶预报上限为 120 小时（约 5–6 个本地自然日）
     rayDistancesKm: [60, 150, 250], // 沿日出/日落方位角采样距离
-    cacheTtlMs: 15 * 60 * 1000, // 15 分钟缓存
-    requestTimeoutMs: 12000, // 12 秒超时
+    cacheTtlMs: 15 * 60 * 1000, // 15 分钟内直接命中缓存
+    staleTtlMs: 90 * 60 * 1000, // 15–90 分钟内先秒出旧缓存，后台静默更新（SWR）
+    requestTimeoutMs: 10000, // 10 秒超时
 
     storageKeys: {
       city: 'afterglow:city:v1',
       theme: 'afterglow:theme:v1',
       recentCities: 'afterglow:recent:v1',
+      proxyBase: 'afterglow:proxy:v1',
       forecastCachePrefix: 'afterglow:cache:v4:',
     },
 

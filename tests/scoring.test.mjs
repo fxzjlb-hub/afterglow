@@ -230,8 +230,16 @@ assert.ok(calmSeeing.rating >= 4 && roughSeeing.rating <= 2, '视宁度急流分
 const tileCoord = LIGHTMAP.latLngToTile(39.9042, 116.4074, 6);
 assert.equal(tileCoord.x, 52);
 assert.equal(tileCoord.y, 24);
+assert.equal(LIGHTMAP.hasLocalLpTile(6, 52, 24), true);
+assert.equal(LIGHTMAP.hasLocalLpTile(6, 10, 10), false);
 assert.equal(LIGHTMAP.lorenzPixelToBortle(0, 0, 0, 0), 1);
 assert.equal(LIGHTMAP.lorenzPixelToBortle(250, 245, 250, 255), 9);
+
+// WGS-84 <-> GCJ-02 往返精度检验（北京）
+const gcj = LIGHTMAP.wgs84ToGcj02(39.9042, 116.4074);
+const backWgs = LIGHTMAP.gcj02ToWgs84(gcj.lat, gcj.lng);
+assert.ok(Math.abs(gcj.lng - 116.4074) > 0.002, '北京 GCJ-02 偏移应生效');
+assert.ok(Math.abs(backWgs.lat - 39.9042) < 0.0002 && Math.abs(backWgs.lng - 116.4074) < 0.0002, 'GCJ-02 逆变换误差过大');
 
 const darkClearPayload = makePayload(
   '2026-12-22',
@@ -250,6 +258,23 @@ const cityRainRes = STARGAZING.evaluateStargazing(
 );
 assert.ok(darkRes.nights[0].score > cityRainRes.nights[0].score + 50, '拍星暗夜晴空与城市阴雨区分度不足');
 console.log(`PASS 拍星预测: 暗夜晴空=${darkRes.nights[0].score}%, 城市阴雨=${cityRainRes.nights[0].score}%, 视宁度=${calmSeeing.label}/${roughSeeing.label}`);
+
+// 7. 离线中国城市词库与代理 URL 路由验证
+const cnLocalHit = API.searchLocalCities('冷湖');
+assert.equal(cnLocalHit.exact.length, 1);
+assert.equal(cnLocalHit.exact[0].name, '冷湖');
+const cnSuffixHit = API.searchLocalCities('杭州市');
+assert.equal(cnSuffixHit.exact[0].name, '杭州');
+const cnPinyinHit = API.searchLocalCities('dunhuang');
+assert.equal(cnPinyinHit.exact[0].name, '敦煌');
+const oldProxy = CONFIG.apiProxyBase;
+CONFIG.apiProxyBase = 'https://proxy.example.com/';
+assert.equal(
+  API.resolveEndpoint('weather', '?latitude=39.9'),
+  'https://proxy.example.com/om-weather?latitude=39.9'
+);
+CONFIG.apiProxyBase = oldProxy;
+console.log('PASS 离线中国城市词库（冷湖/杭州市/dunhuang）与边缘反代路由');
 
 console.log(
   `PASS 场景评分验证: 火烧云=${epic.probability}%, 晴空=${clear.probability}%, 阴雨=${overcastRain.probability}%, 光路封堵=${horizonBlocked.probability}%, 无AOD降级=${noAirData.probability}%`

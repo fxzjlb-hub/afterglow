@@ -32,6 +32,7 @@
     mapCtrl: null,
     afterglowMapCtrl: null,
     radarEnabled: false,
+    requestSeq: 0,
   };
 
   const els = {
@@ -204,8 +205,47 @@
     return 'sunrise';
   }
 
+  function applyForecastPayload(rawPayload, isPartial) {
+    state.rawPayload = rawPayload;
+    state.city = rawPayload.city;
+    if (!isPartial) {
+      saveCity(state.city);
+      pushRecentCity(state.city);
+    }
+
+    state.forecast = SCORING.evaluateForecast(rawPayload);
+    state.stargazing = STARGAZING.evaluateStargazing(rawPayload, state.bortleInfo);
+
+    if (state.selectedDayIndex >= state.forecast.days.length) {
+      state.selectedDayIndex = 0;
+    }
+    if (state.selectedNightIndex >= state.stargazing.nights.length) {
+      state.selectedNightIndex = 0;
+    }
+
+    const activeDay = state.forecast.days[state.selectedDayIndex];
+    if (!state.reportEvent) {
+      state.reportEvent = pickDefaultEventForDay(
+        activeDay,
+        state.selectedDayIndex,
+        state.city.utcOffsetSeconds
+      );
+    }
+
+    els.skeletonView.hidden = true;
+    renderAll();
+
+    if (state.mapCtrl && state.activeView === 'stargazing') {
+      state.mapCtrl.setView(state.city.latitude, state.city.longitude);
+    }
+    if (state.afterglowMapCtrl && state.activeView === 'afterglow') {
+      state.afterglowMapCtrl.setView(state.city.latitude, state.city.longitude);
+    }
+  }
+
   async function loadForecast(options) {
     const forceRefresh = Boolean(options && options.forceRefresh);
+    const seq = ++state.requestSeq;
     state.loading = true;
     els.refreshBtn.classList.add('is-spinning');
     els.currentCityLabel.textContent = state.city.name;
@@ -219,33 +259,41 @@
       els.reportSection.hidden = true;
     }
 
+    // 并行采样本地光污染 Bortle 等级（不阻塞霞光首屏渲染）
+    LIGHTMAP.sampleBortleAt(state.city.latitude, state.city.longitude)
+      .then((bortle) => {
+        if (seq !== state.requestSeq) return;
+        state.bortleInfo = bortle;
+        if (state.rawPayload) {
+          state.stargazing = STARGAZING.evaluateStargazing(state.rawPayload, state.bortleInfo);
+          renderStargazing();
+        }
+      })
+      .catch(() => {});
+
     try {
-      const [rawPayload, bortle] = await Promise.all([
-        API.fetchCityForecast(state.city, { forceRefresh }),
-        LIGHTMAP.sampleBortleAt(state.city.latitude, state.city.longitude),
-      ]);
-      state.rawPayload = rawPayload;
-      state.bortleInfo = bortle;
-      state.city = rawPayload.city;
-      saveCity(state.city);
-      pushRecentCity(state.city);
+      const rawPayload = await API.fetchCityForecast(state.city, {
+        forceRefresh,
+        onPartial: (partialPayload) => {
+          if (seq !== state.requestSeq) return;
+          applyForecastPayload(partialPayload, true);
+          if (partialPayload.isStale) {
+            els.cacheBadge.textContent = '缓存秒开 · 更新中';
+          } else if (partialPayload.isPartial) {
+            els.cacheBadge.textContent = '补齐光路与AOD…';
+          }
+        },
+      });
 
-      state.forecast = SCORING.evaluateForecast(rawPayload);
-      state.stargazing = STARGAZING.evaluateStargazing(rawPayload, state.bortleInfo);
+      if (seq !== state.requestSeq) return;
 
-      if (state.selectedDayIndex >= state.forecast.days.length) {
-        state.selectedDayIndex = 0;
-      }
-      if (state.selectedNightIndex >= state.stargazing.nights.length) {
-        state.selectedNightIndex = 0;
-      }
-
-      const activeDay = state.forecast.days[state.selectedDayIndex];
+      const activeDay = SCORING.evaluateForecast(rawPayload).days[state.selectedDayIndex];
       state.reportEvent = pickDefaultEventForDay(
         activeDay,
         state.selectedDayIndex,
-        state.city.utcOffsetSeconds
+        rawPayload.city.utcOffsetSeconds
       );
+      applyForecastPayload(rawPayload, false);
 
       const src = state.forecast.source;
       if (src && src.isFallback) {
@@ -256,24 +304,19 @@
       } else if (!state.forecast.airAvailable) {
         showStatus('气溶胶（AOD）接口暂不可用，当前评分已基于分层云量、能见度与湿度计算。', false);
       }
-
-      renderAll();
-      if (state.mapCtrl && state.activeView === 'stargazing') {
-        state.mapCtrl.setView(state.city.latitude, state.city.longitude);
-      }
-      if (state.afterglowMapCtrl && state.activeView === 'afterglow') {
-        state.afterglowMapCtrl.setView(state.city.latitude, state.city.longitude);
-      }
     } catch (err) {
+      if (seq !== state.requestSeq) return;
       showStatus(err && err.message ? err.message : '数据获取失败，请稍后重试。', true);
       if (!state.forecast) {
         els.selectedDateHeading.textContent = `${state.city.name} · 暂未获取数据`;
         els.selectedMetaLine.textContent = '可点击右上角刷新按钮重试，或切换其他城市。';
       }
     } finally {
-      state.loading = false;
-      els.refreshBtn.classList.remove('is-spinning');
-      els.skeletonView.hidden = true;
+      if (seq === state.requestSeq) {
+        state.loading = false;
+        els.refreshBtn.classList.remove('is-spinning');
+        els.skeletonView.hidden = true;
+      }
     }
   }
 
@@ -961,6 +1004,18 @@
             : '气温、降雨、风速、能见度 ▾';
         }
       }
+    });
+
+    // 底图源切换（高德暗色 / ArcGIS 深灰 / OSM）
+    document.querySelectorAll('[data-basemap-for]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const target = sel.dataset.basemapFor;
+        if (target === 'afterglow' && state.afterglowMapCtrl) {
+          state.afterglowMapCtrl.setBasemap(sel.value);
+        } else if (target === 'stargazing' && state.mapCtrl) {
+          state.mapCtrl.setBasemap(sel.value);
+        }
+      });
     });
 
     if (els.radarToggleBtn) {

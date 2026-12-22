@@ -1,10 +1,9 @@
 /**
- * 数据请求与缓存模块（Open-Meteo 气象预报 / 空气质量 / 中文地理编码）
- * 特点：
- *  - 零 API Key，原生 CORS，支持浏览器直连
- *  - 单次批量请求本地 + 朝霞/晚霞光路采样点（共 7 个坐标）
- *  - 支持中文城市搜索（自动兼容“市/区/县/省”后缀）与常用城市兜底
- *  - localStorage 15 分钟缓存 + 请求超时控制
+ * 数据请求、国内加速与容灾缓存模块
+ * 特性：
+ *  - 方案 1：本地 130+ 中国城市零延迟词库 + 单点首屏极速请求 + 精简 4 字段光路后台补齐 + SWR 缓存
+ *  - 方案 2：支持可选国内边缘反代域名（CONFIG.apiProxyBase / localStorage / ?proxy=...）
+ *  - 三级自动容灾：Open-Meteo 主源 -> Open-Meteo GFS 备用模型 -> wttr.in 独立第三方备用源
  */
 (function (root) {
   'use strict';
@@ -17,6 +16,50 @@
     typeof module !== 'undefined' && module.exports
       ? require('./suncalc.js')
       : root.AfterglowSun;
+  const CN_CITIES =
+    typeof module !== 'undefined' && module.exports
+      ? require('./cities-cn.js')
+      : root.AfterglowCnCities || CONFIG.presetCities;
+
+  /* ---------- 可选国内边缘反代解析（方案 2） ---------- */
+
+  function getActiveProxyBase() {
+    try {
+      if (typeof location !== 'undefined' && location.search) {
+        const params = new URLSearchParams(location.search);
+        const fromQuery = params.get('proxy');
+        if (fromQuery !== null) {
+          const cleaned = fromQuery.trim().replace(/\/+$/, '');
+          if (typeof localStorage !== 'undefined') {
+            if (cleaned) localStorage.setItem(CONFIG.storageKeys.proxyBase, cleaned);
+            else localStorage.removeItem(CONFIG.storageKeys.proxyBase);
+          }
+          return cleaned;
+        }
+      }
+      if (typeof localStorage !== 'undefined') {
+        const saved = localStorage.getItem(CONFIG.storageKeys.proxyBase);
+        if (saved) return saved.trim().replace(/\/+$/, '');
+      }
+    } catch (_) {}
+    return String(CONFIG.apiProxyBase || '').trim().replace(/\/+$/, '');
+  }
+
+  function resolveEndpoint(service, suffix) {
+    const proxy = getActiveProxyBase();
+    if (proxy) {
+      const prefixMap = {
+        weather: '/om-weather',
+        airQuality: '/om-air',
+        geocoding: '/om-geo',
+        wttr: '/wttr',
+      };
+      return `${proxy}${prefixMap[service] || ''}${suffix}`;
+    }
+    return `${CONFIG.endpoints[service]}${suffix}`;
+  }
+
+  /* ---------- 基础网络与 SWR 缓存 ---------- */
 
   function fetchWithTimeout(url, timeoutMs) {
     const controller = new AbortController();
@@ -35,18 +78,30 @@
     return `${CONFIG.storageKeys.forecastCachePrefix}${lat.toFixed(2)},${lng.toFixed(2)}`;
   }
 
-  function readCache(lat, lng) {
+  /**
+   * SWR 缓存读取：
+   *  - fresh (<= 15 min)：直接返回，不发网络请求
+   *  - stale (15–90 min)：先返回旧数据秒开，后台静默更新
+   */
+  function readCacheWithStale(lat, lng) {
     try {
-      if (typeof localStorage === 'undefined') return null;
+      if (typeof localStorage === 'undefined') return { status: 'miss', payload: null };
       const raw = localStorage.getItem(getCacheKey(lat, lng));
-      if (!raw) return null;
+      if (!raw) return { status: 'miss', payload: null };
       const parsed = JSON.parse(raw);
-      if (!parsed || !parsed.savedAt || Date.now() - parsed.savedAt > CONFIG.cacheTtlMs) {
-        return null;
+      if (!parsed || !parsed.savedAt || !parsed.payload) {
+        return { status: 'miss', payload: null };
       }
-      return parsed.payload;
+      const age = Date.now() - parsed.savedAt;
+      if (age <= CONFIG.cacheTtlMs) {
+        return { status: 'fresh', payload: parsed.payload };
+      }
+      if (age <= (CONFIG.staleTtlMs || CONFIG.cacheTtlMs * 6)) {
+        return { status: 'stale', payload: parsed.payload };
+      }
+      return { status: 'miss', payload: null };
     } catch (_) {
-      return null;
+      return { status: 'miss', payload: null };
     }
   }
 
@@ -57,10 +112,10 @@
         getCacheKey(lat, lng),
         JSON.stringify({ savedAt: Date.now(), payload })
       );
-    } catch (_) {
-      // 忽略隐私模式或配额超限
-    }
+    } catch (_) {}
   }
+
+  /* ---------- 城市搜索（离线词库 0ms 秒搜 + 在线兜底） ---------- */
 
   function hasChinese(text) {
     return /[\u4e00-\u9fff]/.test(text);
@@ -81,28 +136,47 @@
     };
   }
 
-  function matchPresets(query) {
+  function searchLocalCities(query) {
     const q = query.trim().toLowerCase();
-    if (!q) return [];
+    if (!q) return { exact: [], partial: [] };
     const stripped = q.replace(/(特别行政区|自治区|市|省|区|县)$/u, '');
-    return CONFIG.presetCities.filter((c) => {
+
+    const exact = [];
+    const partial = [];
+    for (let i = 0; i < CN_CITIES.length; i++) {
+      const c = CN_CITIES[i];
       const name = c.name.toLowerCase();
+      const py = (c.pinyin || '').toLowerCase();
       const admin = (c.admin1 || '').toLowerCase();
-      return (
+
+      if (name === q || (stripped && name === stripped) || (py && py === q)) {
+        exact.push(c);
+      } else if (
         name.includes(q) ||
         (stripped && name.includes(stripped)) ||
+        (py && py.startsWith(q)) ||
         admin.includes(q)
-      );
-    });
+      ) {
+        partial.push(c);
+      }
+    }
+    return { exact, partial };
   }
 
   /**
    * 中文 / 拼音 / 英文城市搜索
-   * 自动去掉常见行政后缀重试，提高中文地名命中率
+   * 优先毫秒级命中本地 130+ 中国城市词库；无精确命中时请求在线地理编码
    */
   async function searchCities(rawQuery) {
     const query = String(rawQuery || '').trim();
     if (!query) return [];
+
+    const { exact, partial } = searchLocalCities(query);
+
+    // 精确命中内置中国城市（如 北京/杭州/杭州市/丽江/敦煌/冷湖），0ms 瞬时返回
+    if (exact.length > 0) {
+      return [...exact, ...partial].slice(0, 8);
+    }
 
     const stripped = query.replace(/(特别行政区|自治区|市|省|区|县)$/u, '').trim();
     const candidates = [query];
@@ -112,25 +186,23 @@
     let apiFailed = false;
 
     for (const term of candidates) {
-      const url =
-        `${CONFIG.endpoints.geocoding}?name=${encodeURIComponent(term)}` +
-        `&count=8&language=zh&format=json`;
+      const url = resolveEndpoint(
+        'geocoding',
+        `?name=${encodeURIComponent(term)}&count=8&language=zh&format=json`
+      );
       try {
         const data = await fetchWithTimeout(url, CONFIG.requestTimeoutMs);
         if (Array.isArray(data.results) && data.results.length > 0) {
           apiResults = data.results.map(normalizeGeocodingItem);
           break;
         }
-      } catch (err) {
+      } catch (_) {
         apiFailed = true;
       }
     }
 
-    // 合并常用城市兜底（去重）
-    const presetMatches = matchPresets(query);
     const merged = [];
     const seen = new Set();
-
     const addUnique = (city) => {
       const key = `${city.name}|${city.countryCode}|${city.latitude.toFixed(1)},${city.longitude.toFixed(1)}`;
       if (!seen.has(key)) {
@@ -140,7 +212,6 @@
     };
 
     if (hasChinese(query)) {
-      // 中文查询优先展示中国城市与人口较高的匹配
       apiResults.sort((a, b) => {
         const aCN = a.countryCode === 'CN' ? 1 : 0;
         const bCN = b.countryCode === 'CN' ? 1 : 0;
@@ -149,13 +220,8 @@
       });
     }
 
-    // 常用城市精确命中优先，避免知名地级市被同名小村镇排在前面（如“丽江”）
-    const exactPresets = presetMatches.filter(
-      (c) => c.name === query || (stripped && c.name === stripped)
-    );
-    exactPresets.forEach(addUnique);
+    partial.forEach(addUnique);
     apiResults.forEach(addUnique);
-    presetMatches.forEach(addUnique);
 
     if (merged.length === 0 && apiFailed) {
       throw new Error('城市搜索服务暂时不可达，请检查网络或从常用城市中选择');
@@ -164,12 +230,8 @@
     return merged.slice(0, 8);
   }
 
-  /**
-   * 构造本地 + 朝霞/晚霞光路采样坐标列表
-   * 0: 目标城市
-   * 1..3: 日出方向 60/150/250 km
-   * 4..6: 日落方向 60/150/250 km
-   */
+  /* ---------- 光路采样点构建 ---------- */
+
   function buildSamplePoints(lat, lng, dateRef, utcOffsetSeconds) {
     const times = SUN.getTimesForDateString(dateRef, lat, lng, utcOffsetSeconds);
     const points = [
@@ -205,7 +267,8 @@
     return { points, refTimes: times };
   }
 
-  // WorldWeatherOnline 天气代码 -> WMO 近似映射（供 wttr.in 备用源使用）
+  /* ---------- wttr.in 备用源标准化 ---------- */
+
   function mapWwoToWmo(code) {
     const c = Number(code);
     if (c === 113) return 0;
@@ -221,9 +284,6 @@
     return 2;
   }
 
-  /**
-   * 解析 wttr.in 的 "07:33 AM" / "04:53 PM" 时刻为 24 小时制 "HH:MM"
-   */
   function parse12hTo24h(str) {
     if (!str || typeof str !== 'string') return null;
     const m = str.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
@@ -236,14 +296,9 @@
     return `${String(hh).padStart(2, '0')}:${mm}`;
   }
 
-  /**
-   * 根据总云量、阴天/起雾/降水概率与湿度，估算高/中/低云分层（供无分层云量备用源使用）
-   */
   function estimateCloudLayers(totalCloud, overcastChance, fogChance, precipProb, humidity) {
     const total = Math.max(0, Math.min(100, Number(totalCloud) || 0));
-    if (total <= 3) {
-      return { low: 0, mid: 0, high: total };
-    }
+    if (total <= 3) return { low: 0, mid: 0, high: total };
     const lowSignal = Math.max(
       Number(fogChance) || 0,
       (Number(precipProb) || 0) * 0.9,
@@ -258,9 +313,6 @@
     return { low, mid, high };
   }
 
-  /**
-   * 将 wttr.in (format=j1) 3 小时间隔报文标准化为与 Open-Meteo 一致的逐小时结构
-   */
   function normalizeWttrPayload(wttrJson, city, points, approxOffset) {
     if (!wttrJson || !Array.isArray(wttrJson.weather) || wttrJson.weather.length === 0) {
       throw new Error('wttr.in 报文为空');
@@ -311,13 +363,7 @@
           );
           const humidity = Number(s.humidity) || 50;
           const totalCloud = Number(s.cloudcover) || 0;
-          const layers = estimateCloudLayers(
-            totalCloud,
-            s.chanceofovercast,
-            s.chanceoffog,
-            precipProb,
-            humidity
-          );
+          const layers = estimateCloudLayers(totalCloud, s.chanceofovercast, s.chanceoffog, precipProb, humidity);
           return {
             hour,
             temp: Number(s.tempC) || 0,
@@ -337,7 +383,6 @@
         })
         .sort((a, b) => a.hour - b.hour);
 
-      // 线性插值展开为 24 小时逐时数组
       for (let h = 0; h < 24; h++) {
         let left = parsedSlots[0];
         let right = parsedSlots[parsedSlots.length - 1];
@@ -400,9 +445,6 @@
       daily,
     };
 
-    // 单点备用源复用本地气象填充 7 点结构，保证下游管线统一
-    const weatherList = points.map(() => unified);
-
     return {
       fetchedAt: new Date().toISOString(),
       source: {
@@ -417,25 +459,21 @@
         elevation: null,
       },
       points,
-      weatherList,
+      weatherList: points.map(() => unified),
       airData: null,
       airAvailable: false,
       fromCache: false,
     };
   }
 
-  /**
-   * 尝试从 Open-Meteo 拉取（主源 7 点光路，或备用 GFS 单点模型）
-   */
-  async function fetchFromOpenMeteo(city, points, approxOffset, useGfsFallback) {
+  /* ---------- Open-Meteo 两阶段瘦身拉取（本地 1 点秒开 + 精简 6 点光路 & AOD 并行补齐） ---------- */
+
+  async function fetchFromOpenMeteo(city, points, approxOffset, useGfsFallback, onPartial) {
     const lat = Number(city.latitude);
     const lng = Number(city.longitude);
-    const queryPoints = useGfsFallback ? [points[0]] : points;
+    const modelParam = useGfsFallback ? '&models=gfs_seamless' : '';
 
-    const lats = queryPoints.map((p) => p.latitude.toFixed(4)).join(',');
-    const lons = queryPoints.map((p) => p.longitude.toFixed(4)).join(',');
-
-    const weatherHourlyVars = [
+    const localHourlyVars = [
       'temperature_2m',
       'relative_humidity_2m',
       'visibility',
@@ -464,93 +502,138 @@
       'precipitation_probability_max',
     ].join(',');
 
-    const modelParam = useGfsFallback ? '&models=gfs_seamless' : '';
-    const weatherUrl =
-      `${CONFIG.endpoints.weather}?latitude=${lats}&longitude=${lons}` +
-      `&hourly=${weatherHourlyVars}&daily=${dailyVars}` +
-      `&timezone=auto&forecast_days=${CONFIG.forecastDays}${modelParam}`;
+    // 阶段 1：仅拉取本地 1 个坐标（载荷缩小 ~7 倍，快速渲染首屏）
+    const localUrl = resolveEndpoint(
+      'weather',
+      `?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
+        `&hourly=${localHourlyVars}&daily=${dailyVars}` +
+        `&timezone=auto&forecast_days=${CONFIG.forecastDays}${modelParam}`
+    );
 
-    const airUrl =
-      `${CONFIG.endpoints.airQuality}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
-      `&hourly=aerosol_optical_depth,dust,pm2_5,pm10` +
-      `&timezone=auto&forecast_days=${CONFIG.airForecastDays || 4}`;
+    // 阶段 2A：6 个远端光路点仅拉取 4 个精简字段（体积缩小 ~75%）
+    const remotePoints = points.slice(1);
+    const rayUrl =
+      !useGfsFallback && remotePoints.length > 0
+        ? resolveEndpoint(
+            'weather',
+            `?latitude=${remotePoints.map((p) => p.latitude.toFixed(4)).join(',')}` +
+              `&longitude=${remotePoints.map((p) => p.longitude.toFixed(4)).join(',')}` +
+              `&hourly=cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation_probability` +
+              `&timezone=auto&forecast_days=${CONFIG.forecastDays}`
+          )
+        : null;
 
-    const [weatherRes, airRes] = await Promise.allSettled([
-      fetchWithTimeout(weatherUrl, CONFIG.requestTimeoutMs),
-      fetchWithTimeout(airUrl, CONFIG.requestTimeoutMs),
-    ]);
+    // 阶段 2B：CAMS 气溶胶
+    const airUrl = resolveEndpoint(
+      'airQuality',
+      `?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
+        `&hourly=aerosol_optical_depth,dust,pm2_5,pm10` +
+        `&timezone=auto&forecast_days=${CONFIG.airForecastDays || 6}`
+    );
 
-    if (weatherRes.status !== 'fulfilled') {
-      throw new Error(
-        useGfsFallback
-          ? 'Open-Meteo GFS 备用模型请求失败'
-          : 'Open-Meteo 主气象源响应超时或网络异常'
-      );
+    // 全部并行发出，但首屏只等 localPromise 返回即可立刻渲染
+    const localPromise = fetchWithTimeout(localUrl, CONFIG.requestTimeoutMs);
+    const rayPromise = rayUrl
+      ? fetchWithTimeout(rayUrl, CONFIG.requestTimeoutMs).catch(() => null)
+      : Promise.resolve(null);
+    const airPromise = fetchWithTimeout(airUrl, CONFIG.requestTimeoutMs).catch(() => null);
+
+    const localData = await localPromise;
+    if (!localData || !localData.hourly || !localData.daily) {
+      throw new Error('Open-Meteo 本地气象报文格式异常');
     }
 
-    const rawList = Array.isArray(weatherRes.value)
-      ? weatherRes.value
-      : [weatherRes.value];
+    const srcMeta = useGfsFallback
+      ? CONFIG.sources['open-meteo-gfs']
+      : CONFIG.sources['open-meteo'];
 
-    if (!rawList[0] || !rawList[0].hourly || !rawList[0].daily) {
-      throw new Error('Open-Meteo 报文格式异常');
+    const resolvedCity = {
+      ...city,
+      timezone: localData.timezone || city.timezone || 'auto',
+      timezoneAbbreviation: localData.timezone_abbreviation || '',
+      utcOffsetSeconds: localData.utc_offset_seconds || approxOffset,
+      elevation: localData.elevation,
+    };
+
+    // 若调用方支持渐进渲染，立即推送阶段 1 首屏数据（不卡住等待 AOD 和 6 点光路）
+    if (typeof onPartial === 'function' && !useGfsFallback) {
+      onPartial({
+        fetchedAt: new Date().toISOString(),
+        source: {
+          ...srcMeta,
+          estimatedCloudLayers: false,
+          singlePointOnly: true,
+        },
+        city: resolvedCity,
+        points,
+        weatherList: points.map(() => localData),
+        airData: null,
+        airAvailable: false,
+        fromCache: false,
+        isPartial: true,
+      });
     }
 
-    const weatherList = useGfsFallback ? points.map(() => rawList[0]) : rawList;
-    const airData = airRes.status === 'fulfilled' ? airRes.value : null;
-    const srcMeta = useGfsFallback ? CONFIG.sources['open-meteo-gfs'] : CONFIG.sources['open-meteo'];
+    // 等待后台精简光路与 AOD 补齐
+    const [rayData, airData] = await Promise.all([rayPromise, airPromise]);
+
+    let weatherList = points.map(() => localData);
+    let hasFullRay = false;
+    if (rayData) {
+      const rayList = Array.isArray(rayData) ? rayData : [rayData];
+      if (rayList.length === remotePoints.length) {
+        weatherList = [localData, ...rayList];
+        hasFullRay = true;
+      }
+    }
 
     return {
       fetchedAt: new Date().toISOString(),
       source: {
         ...srcMeta,
         estimatedCloudLayers: false,
-        singlePointOnly: Boolean(useGfsFallback),
+        singlePointOnly: !hasFullRay,
       },
-      city: {
-        ...city,
-        timezone: rawList[0].timezone || city.timezone || 'auto',
-        timezoneAbbreviation: rawList[0].timezone_abbreviation || '',
-        utcOffsetSeconds: rawList[0].utc_offset_seconds || approxOffset,
-        elevation: rawList[0].elevation,
-      },
+      city: resolvedCity,
       points,
       weatherList,
-      airData,
+      airData: airData && airData.hourly ? airData : null,
       airAvailable: Boolean(airData && airData.hourly),
       fromCache: false,
+      isPartial: false,
     };
   }
 
-  /**
-   * 尝试从独立第三方备用源 wttr.in 拉取（原生 CORS，零 Key）
-   */
   async function fetchFromWttr(city, points, approxOffset) {
     const lat = Number(city.latitude).toFixed(4);
     const lng = Number(city.longitude).toFixed(4);
-    const url = `${CONFIG.endpoints.wttr}/${lat},${lng}?format=j1`;
+    const url = resolveEndpoint('wttr', `/${lat},${lng}?format=j1`);
     const wttrJson = await fetchWithTimeout(url, CONFIG.requestTimeoutMs);
     return normalizeWttrPayload(wttrJson, city, points, approxOffset);
   }
 
   /**
    * 获取指定城市的完整气象 + 光路 + 空气质量原始包
-   * 内置三级自动容灾：Open-Meteo 主源 -> Open-Meteo GFS 备用模型 -> wttr.in 独立备用源
+   * 支持：SWR 缓存秒开 + 两阶段瘦身渐进渲染 + 三级自动容灾 + 可选国内反代
    */
   async function fetchCityForecast(city, options) {
     const forceRefresh = Boolean(options && options.forceRefresh);
     const preferredSource = (options && options.preferredSource) || 'auto';
+    const onPartial = options && typeof options.onPartial === 'function' ? options.onPartial : null;
     const lat = Number(city.latitude);
     const lng = Number(city.longitude);
 
     if (!forceRefresh && preferredSource === 'auto') {
-      const cached = readCache(lat, lng);
-      if (cached) {
-        return { ...cached, fromCache: true };
+      const cacheRes = readCacheWithStale(lat, lng);
+      if (cacheRes.status === 'fresh') {
+        return { ...cacheRes.payload, fromCache: true, isStale: false };
+      }
+      if (cacheRes.status === 'stale' && onPartial) {
+        // 先用旧缓存 0ms 渲染首屏，同时继续在后台拉最新数据
+        onPartial({ ...cacheRes.payload, fromCache: true, isStale: true });
       }
     }
 
-    // 用当前日期推算日出/日落方位角（4 天内方位角仅偏移约 0.5°~1°）
     const now = new Date();
     const utcDateStr = now.toISOString().slice(0, 10);
     const approxOffset = Math.round(lng / 15) * 3600;
@@ -560,10 +643,10 @@
       preferredSource === 'wttr'
         ? [() => fetchFromWttr(city, points, approxOffset)]
         : preferredSource === 'open-meteo-gfs'
-          ? [() => fetchFromOpenMeteo(city, points, approxOffset, true)]
+          ? [() => fetchFromOpenMeteo(city, points, approxOffset, true, null)]
           : [
-              () => fetchFromOpenMeteo(city, points, approxOffset, false),
-              () => fetchFromOpenMeteo(city, points, approxOffset, true),
+              () => fetchFromOpenMeteo(city, points, approxOffset, false, onPartial),
+              () => fetchFromOpenMeteo(city, points, approxOffset, true, null),
               () => fetchFromWttr(city, points, approxOffset),
             ];
 
@@ -585,9 +668,12 @@
 
   const AfterglowAPI = {
     searchCities,
+    searchLocalCities,
     buildSamplePoints,
     fetchCityForecast,
     normalizeWttrPayload,
+    getActiveProxyBase,
+    resolveEndpoint,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
