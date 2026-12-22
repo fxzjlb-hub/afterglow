@@ -41,8 +41,8 @@
     ],
 
     // 可选国内边缘反代域名（方案 2：留空直连，填写后自动加速 Open-Meteo / wttr / RainViewer）
-    // 例：'https://api-proxy.yourdomain.com'（详见 proxy/worker.js）
-    apiProxyBase: '',
+    // 详见 proxy/worker.js
+    apiProxyBase: 'https://skylight.jlb9182.cc',
 
     // API 端点（均免费无 Key，原生支持 CORS）
     endpoints: {
