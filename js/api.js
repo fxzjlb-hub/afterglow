@@ -52,7 +52,6 @@
         weather: '/om-weather',
         airQuality: '/om-air',
         geocoding: '/om-geo',
-        cnWeather: '/cn-weather',
         wttr: '/wttr',
       };
       return `${proxy}${prefixMap[service] || ''}${suffix}`;
@@ -71,7 +70,7 @@
       return await fetchWithTimeout(primaryUrl, timeoutMs);
     } catch (proxyErr) {
       const directBase = CONFIG.endpoints[service];
-      if (!proxy || !directBase || service === 'cnWeather') {
+      if (!proxy || !directBase) {
         throw proxyErr;
       }
       return fetchWithTimeout(`${directBase}${suffix}`, timeoutMs);
@@ -613,248 +612,6 @@
     };
   }
 
-  /* ---------- 国内气象源（中国天气 / 小米气象，经同域 Pages Functions /cn-weather 转发） ---------- */
-
-  // 中国天气网编码 -> WMO 天气代码
-  function mapCnCodeToWmo(code) {
-    const c = Number(code);
-    if (c === 0) return 0; // 晴
-    if (c === 1) return 2; // 多云
-    if (c === 2) return 3; // 阴
-    if (c === 3) return 80; // 阵雨
-    if (c === 4 || c === 5) return 95; // 雷阵雨/冰雹
-    if (c === 6 || c === 19) return 66; // 雨夹雪/冻雨
-    if (c === 7 || c === 21) return 61; // 小雨
-    if (c === 8 || c === 22) return 63; // 中雨
-    if (c >= 9 && c <= 12) return 65; // 大雨~特大暴雨
-    if (c >= 23 && c <= 25) return 65;
-    if (c === 13 || c === 14 || c === 26) return 71; // 小雪
-    if (c === 15 || c === 27) return 73; // 中雪
-    if (c === 16 || c === 17 || c === 28) return 75; // 大雪/暴雪
-    if (c === 18 || c === 32 || c === 49 || c === 57 || c === 58) return 45; // 雾
-    if (c === 53 || c === 54 || c === 55 || c === 56) return 45; // 霾
-    return 2;
-  }
-
-  function estimateCloudFromCnCode(code) {
-    const c = Number(code);
-    if (c === 0) return 8;
-    if (c === 1) return 46;
-    if (c === 2) return 86;
-    if (c === 18 || c === 32 || c === 49) return 78;
-    if (c >= 3 && c <= 28) return 92;
-    return 45;
-  }
-
-  /**
-   * 将国内气象源（中国天气/小米气象）报文标准化为统一 10 日逐小时结构
-   */
-  function normalizeCnWeatherPayload(cnJson, city, points, approxOffset) {
-    const fd = cnJson && cnJson.forecastDaily;
-    if (!fd || !fd.temperature || !Array.isArray(fd.temperature.value) || fd.temperature.value.length === 0) {
-      throw new Error('国内气象源报文为空');
-    }
-
-    const cur = cnJson.current || {};
-    const curHumidity = Number(cur.humidity && cur.humidity.value) || 55;
-    const curPressure = Number(cur.pressure && cur.pressure.value) || 1015;
-    const curWindSpeed = Number(cur.wind && cur.wind.speed && cur.wind.speed.value) || 10;
-    const curWindDir = Number(cur.wind && cur.wind.direction && cur.wind.direction.value) || 0;
-    const pm25Val = Number(cnJson.aqi && cnJson.aqi.pm25);
-    const pm10Val = Number(cnJson.aqi && cnJson.aqi.pm10);
-    const hasAir = Number.isFinite(pm25Val) && pm25Val >= 0;
-    const estAod = hasAir ? Number(Math.min(1.5, Math.max(0.05, 0.06 + pm25Val * 0.008)).toFixed(2)) : null;
-    const estVisM = hasAir
-      ? Math.round(Math.max(2000, Math.min(25000, 24000 - pm25Val * 180)))
-      : 15000;
-
-    // 整理前 24 小时精准逐时映射
-    const fh = cnJson.forecastHourly || {};
-    const hourlyMap = new Map();
-    const hTemps = (fh.temperature && fh.temperature.value) || [];
-    const hCodes = (fh.weather && fh.weather.value) || [];
-    const hWinds = (fh.wind && fh.wind.value) || [];
-    const pubIso = (fh.temperature && fh.temperature.pubTime) || '';
-    const pubMs = pubIso ? Date.parse(pubIso) : NaN;
-
-    for (let i = 0; i < hTemps.length; i++) {
-      let key = '';
-      if (hWinds[i] && typeof hWinds[i].datetime === 'string') {
-        key = hWinds[i].datetime.slice(0, 13) + ':00';
-      } else if (Number.isFinite(pubMs)) {
-        const dt = new Date(pubMs + i * 3600 * 1000 + approxOffset * 1000);
-        key = dt.toISOString().slice(0, 13) + ':00';
-      }
-      if (key) {
-        hourlyMap.set(key, {
-          temp: Number(hTemps[i]),
-          code: Number(hCodes[i]),
-          windSpeed: hWinds[i] ? Number(hWinds[i].speed) || curWindSpeed : curWindSpeed,
-          windDir: hWinds[i] ? Number(hWinds[i].direction) || curWindDir : curWindDir,
-        });
-      }
-    }
-
-    const hourly = {
-      time: [],
-      temperature_2m: [],
-      relative_humidity_2m: [],
-      visibility: [],
-      precipitation: [],
-      precipitation_probability: [],
-      weather_code: [],
-      cloud_cover: [],
-      cloud_cover_low: [],
-      cloud_cover_mid: [],
-      cloud_cover_high: [],
-      wind_speed_10m: [],
-      wind_direction_10m: [],
-      surface_pressure: [],
-    };
-
-    const airHourly = {
-      time: [],
-      aerosol_optical_depth: [],
-      dust: [],
-      pm2_5: [],
-      pm10: [],
-    };
-
-    const daily = {
-      time: [],
-      sunrise: [],
-      sunset: [],
-      weather_code: [],
-      temperature_2m_max: [],
-      temperature_2m_min: [],
-      precipitation_sum: [],
-      precipitation_probability_max: [],
-    };
-
-    const totalDays = Math.min(CONFIG.forecastDays || 10, fd.temperature.value.length);
-    const sunArr = (fd.sunRiseSet && fd.sunRiseSet.value) || [];
-    const wArr = (fd.weather && fd.weather.value) || [];
-    const ppArr = (fd.precipitationProbability && fd.precipitationProbability.value) || [];
-
-    for (let d = 0; d < totalDays; d++) {
-      const tObj = fd.temperature.value[d] || {};
-      const tFrom = Number(tObj.from);
-      const tTo = Number(tObj.to);
-      const tMax = Math.max(tFrom, tTo);
-      const tMin = Math.min(tFrom, tTo);
-
-      const sObj = sunArr[d] || {};
-      let dateStr = typeof sObj.from === 'string' ? sObj.from.slice(0, 10) : '';
-      if (!dateStr) {
-        const dt = new Date(Date.now() + approxOffset * 1000 + d * 86400 * 1000);
-        dateStr = dt.toISOString().slice(0, 10);
-      }
-
-      const sunrise = typeof sObj.from === 'string' ? sObj.from.slice(0, 16) : `${dateStr}T06:30`;
-      const sunset = typeof sObj.to === 'string' ? sObj.to.slice(0, 16) : `${dateStr}T18:00`;
-
-      const dayCode = wArr[d] ? Number(wArr[d].from) : 1;
-      const nightCode = wArr[d] ? Number(wArr[d].to) : dayCode;
-      const dayPp = Number(ppArr[d]) || (dayCode >= 3 && dayCode <= 28 ? 65 : 0);
-      const estPrecipDay = dayPp >= 60 ? Number((dayPp * 0.04).toFixed(1)) : 0;
-
-      daily.time.push(dateStr);
-      daily.sunrise.push(sunrise);
-      daily.sunset.push(sunset);
-      daily.weather_code.push(mapCnCodeToWmo(dayCode));
-      daily.temperature_2m_max.push(tMax);
-      daily.temperature_2m_min.push(tMin);
-      daily.precipitation_sum.push(estPrecipDay);
-      daily.precipitation_probability_max.push(Math.round(dayPp));
-
-      for (let hr = 0; hr < 24; hr++) {
-        const timeKey = `${dateStr}T${String(hr).padStart(2, '0')}:00`;
-        const slot = hourlyMap.get(timeKey);
-        const cnCode = slot && Number.isFinite(slot.code)
-          ? slot.code
-          : hr >= 6 && hr < 18
-            ? dayCode
-            : nightCode;
-        const totalCloud = estimateCloudFromCnCode(cnCode);
-        const layers = estimateCloudLayers(
-          totalCloud,
-          cnCode === 2 ? 80 : 30,
-          cnCode === 18 ? 80 : 0,
-          dayPp,
-          curHumidity
-        );
-        // 日内温度平滑余弦插值（05:00 最低，14:00 最高）
-        const phase = Math.cos(((hr - 14) / 24) * 2 * Math.PI);
-        const fallbackTemp = Number((tMin + ((phase + 1) / 2) * (tMax - tMin)).toFixed(1));
-        const temp = slot && Number.isFinite(slot.temp) ? slot.temp : fallbackTemp;
-
-        hourly.time.push(timeKey);
-        hourly.temperature_2m.push(temp);
-        hourly.relative_humidity_2m.push(curHumidity);
-        hourly.visibility.push(estVisM);
-        hourly.precipitation.push(estPrecipDay > 0 ? Number((estPrecipDay / 12).toFixed(2)) : 0);
-        hourly.precipitation_probability.push(Math.round(dayPp));
-        hourly.weather_code.push(mapCnCodeToWmo(cnCode));
-        hourly.cloud_cover.push(totalCloud);
-        hourly.cloud_cover_low.push(layers.low);
-        hourly.cloud_cover_mid.push(layers.mid);
-        hourly.cloud_cover_high.push(layers.high);
-        hourly.wind_speed_10m.push(slot ? slot.windSpeed : curWindSpeed);
-        hourly.wind_direction_10m.push(slot ? slot.windDir : curWindDir);
-        hourly.surface_pressure.push(curPressure);
-
-        if (hasAir && d < 3) {
-          airHourly.time.push(timeKey);
-          airHourly.aerosol_optical_depth.push(estAod);
-          airHourly.dust.push(null);
-          airHourly.pm2_5.push(pm25Val);
-          airHourly.pm10.push(Number.isFinite(pm10Val) ? pm10Val : null);
-        }
-      }
-    }
-
-    const unified = {
-      timezone: city.timezone || 'Asia/Shanghai',
-      timezone_abbreviation: 'CST',
-      utc_offset_seconds: approxOffset,
-      elevation: null,
-      hourly,
-      daily,
-    };
-
-    return {
-      fetchedAt: new Date().toISOString(),
-      source: {
-        ...CONFIG.sources['cn-weather'],
-        estimatedCloudLayers: true,
-        singlePointOnly: true,
-      },
-      city: {
-        ...city,
-        timezone: city.timezone || 'Asia/Shanghai',
-        utcOffsetSeconds: approxOffset,
-        elevation: null,
-      },
-      points,
-      weatherList: points.map(() => unified),
-      airData: hasAir ? { hourly: airHourly } : null,
-      airAvailable: hasAir,
-      fromCache: false,
-      isPartial: false,
-    };
-  }
-
-  async function fetchFromCnWeather(city, points, approxOffset) {
-    const lat = Number(city.latitude).toFixed(4);
-    const lng = Number(city.longitude).toFixed(4);
-    const proxy = getActiveProxyBase();
-    const url = proxy
-      ? `${proxy}/cn-weather?latitude=${lat}&longitude=${lng}`
-      : `${CONFIG.endpoints.cnWeather}?latitude=${lat}&longitude=${lng}&isLocated=true&days=10&appKey=weather20151024&sign=zUFJoAR2ZVrDy1vF3D07&romVersion=7.2.16&appVersion=87&alpha=false&isGlobal=false&device=cancro&modDevice=&locale=zh_cn`;
-    const cnJson = await fetchWithTimeout(url, CONFIG.requestTimeoutMs);
-    return normalizeCnWeatherPayload(cnJson, city, points, approxOffset);
-  }
-
   async function fetchFromWttr(city, points, approxOffset) {
     const lat = Number(city.latitude).toFixed(4);
     const lng = Number(city.longitude).toFixed(4);
@@ -892,16 +649,13 @@
     const chain =
       preferredSource === 'wttr'
         ? [() => fetchFromWttr(city, points, approxOffset)]
-        : preferredSource === 'cn-weather'
-          ? [() => fetchFromCnWeather(city, points, approxOffset)]
-          : preferredSource === 'open-meteo-gfs'
-            ? [() => fetchFromOpenMeteo(city, points, approxOffset, true, null)]
-            : [
-                () => fetchFromOpenMeteo(city, points, approxOffset, false, onPartial),
-                () => fetchFromCnWeather(city, points, approxOffset),
-                () => fetchFromOpenMeteo(city, points, approxOffset, true, null),
-                () => fetchFromWttr(city, points, approxOffset),
-              ];
+        : preferredSource === 'open-meteo-gfs'
+          ? [() => fetchFromOpenMeteo(city, points, approxOffset, true, null)]
+          : [
+              () => fetchFromOpenMeteo(city, points, approxOffset, false, onPartial),
+              () => fetchFromOpenMeteo(city, points, approxOffset, true, null),
+              () => fetchFromWttr(city, points, approxOffset),
+            ];
 
     const errors = [];
     for (let i = 0; i < chain.length; i++) {
@@ -925,7 +679,6 @@
     buildSamplePoints,
     fetchCityForecast,
     normalizeWttrPayload,
-    normalizeCnWeatherPayload,
     getActiveProxyBase,
     resolveEndpoint,
   };

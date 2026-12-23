@@ -213,31 +213,6 @@ assert.equal(wttrEvaluated.days[0].sunset.eventTime, '16:53');
 assert.ok(wttrEvaluated.days[0].sunset.probability >= 45 && wttrEvaluated.days[0].sunset.probability <= 98);
 console.log(`PASS 备用气象源 wttr.in 转换与评分: 日落=${wttrEvaluated.days[0].sunset.probability}%`);
 
-// 5B. 国内气象源（中国天气）报文标准化与评分验证
-const mockCn = {
-  current: { humidity: { value: '48' }, pressure: { value: '1022' }, wind: { speed: { value: '10' }, direction: { value: '320' } } },
-  aqi: { pm25: '25', pm10: '40' },
-  forecastDaily: {
-    temperature: { value: [{ from: '6', to: '-5' }, { from: '4', to: '-6' }] },
-    weather: { value: [{ from: '1', to: '1' }, { from: '0', to: '0' }] },
-    sunRiseSet: {
-      value: [
-        { from: '2026-12-23T07:33:00+08:00', to: '2026-12-23T16:53:00+08:00' },
-        { from: '2026-12-24T07:33:00+08:00', to: '2026-12-24T16:54:00+08:00' },
-      ],
-    },
-    precipitationProbability: { value: ['0', '0'] },
-  },
-  forecastHourly: { temperature: { pubTime: '2026-12-23T12:00:00+08:00', value: [5, 6] }, weather: { value: [1, 1] }, wind: { value: [] } },
-};
-const cnNormalized = API.normalizeCnWeatherPayload(mockCn, CONFIG.defaultCity, samplePts, 8 * 3600);
-const cnEvaluated = SCORING.evaluateForecast(cnNormalized);
-assert.equal(cnEvaluated.source.id, 'cn-weather');
-assert.equal(cnEvaluated.days.length, 2);
-assert.equal(cnEvaluated.days[0].sunset.eventTime, '16:53');
-assert.ok(cnEvaluated.airAvailable === true && cnEvaluated.days[0].sunset.metrics.pm25 === 25);
-console.log(`PASS 国内气象源（中国天气）转换与评分: 日落=${cnEvaluated.days[0].sunset.probability}%, PM2.5=${cnEvaluated.days[0].sunset.metrics.pm25}`);
-
 // 6. 月升月落、视宁度与拍星适宜度验证
 const moonTimes = SUN.getMoonTimesForDateString('2026-12-22', 39.9042, 116.4074, 8 * 3600);
 const moonIllum = SUN.getMoonIllumination(new Date(Date.UTC(2026, 11, 22, 15, 0, 0)));
