@@ -1690,18 +1690,57 @@
     }
 
     function bindCanvasEvents() {
+      const activePointers = new Map();
+      let pinchStartDist = 0;
+      let pinchStartFov = fov;
+      let hadMultiTouch = false;
+
+      function getPinchDistance() {
+        const pts = Array.from(activePointers.values());
+        if (pts.length < 2) return 0;
+        return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      }
+
       canvas.addEventListener('pointerdown', (e) => {
-        dragging = true;
-        pointerMoved = false;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         animatingCamera = false;
-        velAz = 0;
-        velAlt = 0;
-        lastX = e.clientX;
-        lastY = e.clientY;
-        canvas.setPointerCapture(e.pointerId);
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {}
+
+        if (activePointers.size === 1) {
+          dragging = true;
+          pointerMoved = false;
+          hadMultiTouch = false;
+          velAz = 0;
+          velAlt = 0;
+          lastX = e.clientX;
+          lastY = e.clientY;
+        } else if (activePointers.size === 2) {
+          dragging = false;
+          pointerMoved = true;
+          hadMultiTouch = true;
+          velAz = 0;
+          velAlt = 0;
+          pinchStartDist = Math.max(10, getPinchDistance());
+          pinchStartFov = fov;
+        }
       });
 
       canvas.addEventListener('pointermove', (e) => {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        // 双指捏合缩放 FOV（张开放大、捏合缩小）
+        if (activePointers.size >= 2) {
+          const curDist = getPinchDistance();
+          if (curDist > 10 && pinchStartDist > 10) {
+            fov = clamp(pinchStartFov * (pinchStartDist / curDist), 10, 110);
+            requestDraw();
+          }
+          return;
+        }
+
         if (!dragging) return;
         const dx = e.clientX - lastX;
         const dy = e.clientY - lastY;
@@ -1719,28 +1758,42 @@
         requestDraw();
       });
 
-      canvas.addEventListener('pointerup', (e) => {
-        if (!dragging) return;
-        dragging = false;
+      function endPointer(e, isCancel) {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.delete(e.pointerId);
         try {
           canvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
-        if (!pointerMoved) {
-          handlePick(e.clientX, e.clientY);
-        } else {
-          requestDraw();
-        }
-      });
 
-      canvas.addEventListener('pointercancel', (e) => {
-        if (!dragging) return;
-        dragging = false;
-        velAz = 0;
-        velAlt = 0;
-        try {
-          canvas.releasePointerCapture(e.pointerId);
-        } catch (_) {}
-      });
+        if (activePointers.size === 1) {
+          // 双指松开一指后平滑切回单指拖拽，避免视角跳动
+          const remaining = Array.from(activePointers.values())[0];
+          lastX = remaining.x;
+          lastY = remaining.y;
+          dragging = true;
+          velAz = 0;
+          velAlt = 0;
+          return;
+        }
+
+        if (activePointers.size === 0) {
+          const wasDragging = dragging;
+          dragging = false;
+          if (isCancel) {
+            velAz = 0;
+            velAlt = 0;
+            return;
+          }
+          if (wasDragging && !pointerMoved && !hadMultiTouch) {
+            handlePick(e.clientX, e.clientY);
+          } else {
+            requestDraw();
+          }
+        }
+      }
+
+      canvas.addEventListener('pointerup', (e) => endPointer(e, false));
+      canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
 
       canvas.addEventListener(
         'wheel',
