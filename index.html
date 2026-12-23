@@ -229,21 +229,59 @@
         </div>
       </main>
 
-      <!-- 页脚 -->
-      <footer class="footer">
-        <p>声明：网站中预测结论基于公开气象与天文数据推算，不保证百分百准确，仅供参考。</p>
-        <p>网页作者：FXZJLB · 问题反馈：QQ 1626765235</p>
-        <p class="footer-sub">
-          数据来源：
-          <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
-          · 备用源：
-          <a href="https://wttr.in/" target="_blank" rel="noopener noreferrer">wttr.in</a>
-          · 光污染：
-          <a href="https://djlorenz.github.io/astronomy/lp/" target="_blank" rel="noopener noreferrer">Lorenz 2025</a>
-          /
-          <a href="https://earthdata.nasa.gov/" target="_blank" rel="noopener noreferrer">NASA VIIRS</a>
-        </p>
+      <!-- 关于、声明与赞助板块 -->
+      <footer class="panel about-panel" aria-label="关于、声明与赞助">
+        <div class="about-info">
+          <h2 class="section-title">关于与声明</h2>
+          <p class="about-text">声明：网站中预测结论基于公开气象与天文数据推算，不保证百分百准确，仅供参考。</p>
+          <p class="about-meta">网页作者：<strong>FXZJLB</strong> · 问题反馈：QQ 1626765235</p>
+          <p class="about-sources">
+            数据来源：
+            <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
+            · 备用源：
+            <a href="https://wttr.in/" target="_blank" rel="noopener noreferrer">wttr.in</a>
+            · 光污染：
+            <a href="https://djlorenz.github.io/astronomy/lp/" target="_blank" rel="noopener noreferrer">Lorenz 2025</a>
+            /
+            <a href="https://earthdata.nasa.gov/" target="_blank" rel="noopener noreferrer">NASA VIIRS</a>
+          </p>
+        </div>
+
+        <div class="about-action">
+          <button id="openSponsorBtn" class="coffee-btn" type="button" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" class="coffee-icon" aria-hidden="true">
+              <path d="M5 10h11v5a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5v-5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+              <path d="M16 11.2h1.6a2.4 2.4 0 0 1 0 4.8H16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              <path d="M8.5 5.2c0 1.1.8 1.5.8 2.5M12.5 4.8c0 1.1.8 1.5.8 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <span class="coffee-btn-text">
+              <span class="coffee-title">给作者买杯咖啡</span>
+              <span class="coffee-sub">赞助作者</span>
+            </span>
+          </button>
+        </div>
       </footer>
+    </div>
+
+    <!-- 赞助收款码弹层 -->
+    <div id="sponsorModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sponsorModalTitle" hidden>
+      <div class="modal-sheet sponsor-sheet">
+        <div class="modal-head">
+          <div>
+            <h2 id="sponsorModalTitle" class="modal-title">给作者买杯咖啡</h2>
+            <p class="section-hint">感谢支持与鼓励 · 赞助作者 FXZJLB</p>
+          </div>
+          <button id="closeSponsorBtn" class="icon-btn" type="button" aria-label="关闭收款码窗口">
+            <svg viewBox="0 0 24 24" class="icon" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <div class="sponsor-qr-wrap">
+          <img src="assets/sponsor-qr.jpg" alt="支付宝收款码" class="sponsor-qr-img" loading="lazy" />
+        </div>
+        <p class="sponsor-tip">打开支付宝扫一扫即可赞助，感谢每一份心意</p>
+      </div>
     </div>
 
     <!-- 中文城市搜索弹层（双界面共用） -->

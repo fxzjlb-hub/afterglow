@@ -76,6 +76,9 @@
     afterglowMapHint: document.getElementById('afterglowMapHint'),
     radarToggleBtn: document.getElementById('radarToggleBtn'),
     mapOpacityRange: document.getElementById('mapOpacityRange'),
+    openSponsorBtn: document.getElementById('openSponsorBtn'),
+    closeSponsorBtn: document.getElementById('closeSponsorBtn'),
+    sponsorModal: document.getElementById('sponsorModal'),
   };
 
   function esc(val) {
@@ -1036,10 +1039,27 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !els.searchModal.hidden) {
-        closeSearchModal();
+      if (e.key === 'Escape') {
+        if (!els.searchModal.hidden) closeSearchModal();
+        if (els.sponsorModal && !els.sponsorModal.hidden) els.sponsorModal.hidden = true;
       }
     });
+
+    if (els.openSponsorBtn && els.sponsorModal) {
+      els.openSponsorBtn.addEventListener('click', () => {
+        els.sponsorModal.hidden = false;
+      });
+    }
+    if (els.closeSponsorBtn && els.sponsorModal) {
+      els.closeSponsorBtn.addEventListener('click', () => {
+        els.sponsorModal.hidden = true;
+      });
+    }
+    if (els.sponsorModal) {
+      els.sponsorModal.addEventListener('click', (e) => {
+        if (e.target === els.sponsorModal) els.sponsorModal.hidden = true;
+      });
+    }
 
     els.citySearchInput.addEventListener('input', () => {
       clearTimeout(state.searchTimer);
