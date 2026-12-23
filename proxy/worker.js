@@ -15,6 +15,7 @@ const ROUTES = {
   '/om-weather': 'https://api.open-meteo.com/v1/forecast',
   '/om-air': 'https://air-quality-api.open-meteo.com/v1/air-quality',
   '/om-geo': 'https://geocoding-api.open-meteo.com/v1/search',
+  '/cn-weather': 'https://weatherapi.market.xiaomi.com/wtr-v3/weather/all',
   '/wttr': 'https://wttr.in',
   '/rv-api': 'https://api.rainviewer.com',
 };

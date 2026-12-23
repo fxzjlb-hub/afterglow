@@ -44,11 +44,12 @@
     // 详见 proxy/worker.js
     apiProxyBase: 'https://skylight.jlb9182.cc',
 
-    // API 端点（均免费无 Key，原生支持 CORS）
+    // API 端点（均免费无 Key，原生支持 CORS 或经同域 Pages Functions 转发）
     endpoints: {
       weather: 'https://api.open-meteo.com/v1/forecast',
       airQuality: 'https://air-quality-api.open-meteo.com/v1/air-quality',
       geocoding: 'https://geocoding-api.open-meteo.com/v1/search',
+      cnWeather: 'https://weatherapi.market.xiaomi.com/wtr-v3/weather/all',
       wttr: 'https://wttr.in',
       // 光污染地图与底图瓦片（国内优先：高德 / ArcGIS + 本地中国区光污染切片）
       tiles: {
@@ -90,13 +91,19 @@
       { cls: 9, label: '城市核心', nelm: '≤4.0', sqm: '17.5', color: '#f0eef5' },
     ],
 
-    // 气象源元数据（主源 -> 备用源 1 -> 备用源 2 自动降级）
+    // 气象源元数据（主源 -> 国内气象源 -> GFS 备用模型 -> wttr.in 四级自动降级）
     sources: {
       'open-meteo': {
         id: 'open-meteo',
         name: 'Open-Meteo 多模型（含光路采样）',
         shortName: 'Open-Meteo',
         isFallback: false,
+      },
+      'cn-weather': {
+        id: 'cn-weather',
+        name: '国内气象源（中国天气）',
+        shortName: '中国天气',
+        isFallback: true,
       },
       'open-meteo-gfs': {
         id: 'open-meteo-gfs',
