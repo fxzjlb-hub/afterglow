@@ -1,0 +1,9 @@
+proxy/
+tests/
+.git/
+.gitignore
+.assetsignore
+wrangler.jsonc
+AGENTS.md
+README.md
+LICENSE
