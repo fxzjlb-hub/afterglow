@@ -34,6 +34,7 @@
           <nav class="view-switch" role="tablist" aria-label="功能界面切换">
             <button type="button" class="view-btn is-active" role="tab" data-view-target="afterglow" aria-selected="true">霞光</button>
             <button type="button" class="view-btn" role="tab" data-view-target="stargazing" aria-selected="false">拍星</button>
+            <button type="button" class="view-btn" role="tab" data-view-target="sky" aria-selected="false">星图</button>
           </nav>
         </div>
 
@@ -54,6 +55,12 @@
               <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8" />
               <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
               <path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button id="mapPickBtn" class="icon-btn" type="button" title="地图选点" aria-label="地图选点">
+            <svg viewBox="0 0 24 24" class="icon" aria-hidden="true">
+              <path d="M3 6.5 8.5 4l7 2.5L21 4v13.5L15.5 20l-7-2.5L3 20V6.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
+              <path d="M8.5 4v13.5M15.5 6.5V20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             </svg>
           </button>
           <button id="refreshBtn" class="icon-btn" type="button" title="刷新预报数据" aria-label="刷新预报数据">
@@ -227,6 +234,181 @@
             <div id="stargazingHourlyBox" class="hourly-drawer" hidden></div>
           </section>
         </div>
+
+        <!-- ================= 界面三：3D 星云星座天球 ================= -->
+        <div id="skyView" hidden>
+          <section class="summary-bar" aria-label="3D 星云星座概述">
+            <div>
+              <h1 id="skyHeading" class="page-title">北京 · 3D 星空</h1>
+              <p id="skyMetaLine" class="meta-line">—</p>
+            </div>
+            <div id="skyCoordsBadge" class="update-pill">—</div>
+          </section>
+
+          <section class="panel sky-stage-panel">
+            <div class="map-toolbar sky-toolbar">
+              <div class="sky-toggle-group" role="group" aria-label="星空图层开关">
+                <button type="button" class="sky-chip is-active" data-sky-layer="constellations" aria-pressed="true">星座</button>
+                <button type="button" class="sky-chip is-active" data-sky-layer="nebulae" aria-pressed="true">星云</button>
+                <button type="button" class="sky-chip is-active" data-sky-layer="milkyWay" aria-pressed="true">银河</button>
+                <button type="button" class="sky-chip is-active" data-sky-layer="grid" aria-pressed="true">网格</button>
+                <button type="button" class="sky-chip is-active" data-sky-layer="atmosphere" aria-pressed="true">大气</button>
+                <button type="button" class="sky-chip is-active is-polar-chip" data-sky-layer="polarAxis" aria-pressed="true">极轴</button>
+              </div>
+              <div class="event-segmented sky-dir-group" role="group" aria-label="快速转向方位">
+                <button type="button" class="seg-btn" data-sky-dir="0,28">北</button>
+                <button type="button" class="seg-btn" data-sky-dir="90,28">东</button>
+                <button type="button" class="seg-btn is-active" data-sky-dir="180,32">南</button>
+                <button type="button" class="seg-btn" data-sky-dir="270,28">西</button>
+                <button type="button" class="seg-btn" data-sky-dir="180,86">天顶</button>
+                <button id="skyFocusPolarBtn" type="button" class="seg-btn is-polar-btn" title="对准天极，辅助赤道仪对极轴">对极轴</button>
+              </div>
+            </div>
+
+            <div class="sky-workspace">
+              <!-- 3D 天球画布 -->
+              <div class="sky-canvas-wrap">
+                <canvas id="skyCanvas" class="sky-canvas" aria-label="3D 交互星空画布"></canvas>
+
+                <div class="sky-hud sky-hud-tl" aria-live="polite">
+                  <span id="skyHudPhase" class="sky-hud-pill">天文黑夜</span>
+                  <span id="skyHudLst" class="sky-hud-pill">恒星时 —</span>
+                </div>
+
+                <div class="sky-hud sky-hud-tr" aria-live="polite">
+                  <span id="skyHudCam" class="sky-hud-pill">方位 180.0° · 仰角 +32.0°</span>
+                </div>
+
+                <div id="skySelectionHud" class="sky-selection-hud" hidden></div>
+              </div>
+
+              <!-- 侧边无限滚动时间滚轮（与画布同高，精确到分钟，跨0/24点自动切换日期） -->
+              <aside class="sky-time-rail" aria-label="时间滚轮调节（精确到分钟）">
+                <div class="sky-time-head">
+                  <div id="skyTimeDisplay" class="sky-time-clock">00:00</div>
+                  <div class="sky-date-row">
+                    <button id="skyPrevDayBtn" type="button" class="sky-mini-btn" aria-label="前一天">‹</button>
+                    <input id="skyDateInput" type="date" class="sky-date-input" aria-label="选择观测日期" />
+                    <button id="skyNextDayBtn" type="button" class="sky-mini-btn" aria-label="后一天">›</button>
+                  </div>
+                </div>
+
+                <div class="sky-wheel-wrap" title="上下滑动或滚动鼠标滚轮，可无限调节时间并自动跨天">
+                  <canvas id="skyTimeWheel" class="sky-wheel-canvas" aria-label="无限滚动时间刻度滚轮（精确到分钟）"></canvas>
+                </div>
+
+                <div class="sky-step-grid" role="group" aria-label="分钟微调">
+                  <button type="button" class="sky-step-btn" data-sky-step="-15">-15分</button>
+                  <button type="button" class="sky-step-btn" data-sky-step="-1">-1分</button>
+                  <button type="button" class="sky-step-btn" data-sky-step="1">+1分</button>
+                  <button type="button" class="sky-step-btn" data-sky-step="15">+15分</button>
+                </div>
+
+                <div class="sky-time-actions">
+                  <button id="skyNowBtn" type="button" class="sky-action-btn">此刻</button>
+                  <button id="skyPlayBtn" type="button" class="sky-action-btn is-primary" aria-pressed="false">▶ 演进</button>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- 拍摄计算工具（画幅 / 焦距 / 目标 -> 红框标定 + 相机指向方位角/高度角） -->
+          <section class="panel sky-framing-panel" aria-label="天文拍摄构图与机位计算工具">
+            <div class="panel-head sky-framing-head">
+              <h2 class="section-title">拍摄构图与机位计算</h2>
+              <div class="sky-framing-head-actions">
+                <button id="skyFrameToggleBtn" type="button" class="sky-chip is-active is-frame-btn" aria-pressed="true">红框标定：开</button>
+                <button id="skyFocusFrameBtn" type="button" class="sky-action-btn">对准目标</button>
+              </div>
+            </div>
+
+            <div class="sky-framing-controls">
+              <label class="sky-field">
+                <span class="sky-field-label">相机画幅</span>
+                <select id="skySensorSelect" class="sky-select">
+                  <option value="ff" selected>全画幅 (36×24mm)</option>
+                  <option value="apsc">APS-C (23.5×15.6mm)</option>
+                  <option value="apsc_canon">APS-C 佳能 (22.3×14.9mm)</option>
+                  <option value="m43">M4/3 (17.3×13.0mm)</option>
+                  <option value="inch1">1英寸 (13.2×8.8mm)</option>
+                  <option value="mf">中画幅 (43.8×32.9mm)</option>
+                </select>
+              </label>
+
+              <label class="sky-field">
+                <span class="sky-field-label">拍摄目标</span>
+                <select id="skyTargetSelect" class="sky-select"></select>
+              </label>
+
+              <div class="sky-field">
+                <span class="sky-field-label">焦距 (mm)</span>
+                <div class="sky-focal-row">
+                  <input id="skyFocalInput" type="number" class="sky-number-input" min="8" max="2500" step="1" value="85" aria-label="镜头焦距（毫米）" />
+                  <div class="sky-focal-presets" role="group" aria-label="常用焦距快捷选择">
+                    <button type="button" class="sky-focal-chip" data-sky-focal="14">14</button>
+                    <button type="button" class="sky-focal-chip" data-sky-focal="24">24</button>
+                    <button type="button" class="sky-focal-chip" data-sky-focal="50">50</button>
+                    <button type="button" class="sky-focal-chip is-active" data-sky-focal="85">85</button>
+                    <button type="button" class="sky-focal-chip" data-sky-focal="135">135</button>
+                    <button type="button" class="sky-focal-chip" data-sky-focal="200">200</button>
+                    <button type="button" class="sky-focal-chip" data-sky-focal="400">400</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sky-field sky-field-orient">
+                <span class="sky-field-label">构图方向</span>
+                <div class="event-segmented" role="group" aria-label="横拍或竖拍切换">
+                  <button type="button" class="seg-btn is-active" data-sky-orient="landscape">横拍</button>
+                  <button type="button" class="seg-btn" data-sky-orient="portrait">竖拍</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sky-framing-readout" aria-live="polite">
+              <div class="sky-readout-cell is-highlight">
+                <div class="sky-readout-label">相机指向方位角 (Az)</div>
+                <div id="skyCamAzVal" class="sky-readout-val">—</div>
+                <div id="skyCamAzSub" class="sky-readout-sub">目标方位角</div>
+              </div>
+              <div class="sky-readout-cell is-highlight">
+                <div class="sky-readout-label">相机指向高度角 (Alt)</div>
+                <div id="skyCamAltVal" class="sky-readout-val">—</div>
+                <div id="skyCamAltSub" class="sky-readout-sub">云台仰角</div>
+              </div>
+              <div class="sky-readout-cell is-optimal">
+                <div class="sky-readout-head-row">
+                  <span class="sky-readout-label">目标最适焦段</span>
+                  <button id="skyApplyOptimalBtn" type="button" class="sky-apply-opt-btn" title="一键套用最适焦距并调整视角">套用</button>
+                </div>
+                <div id="skyOptFocalVal" class="sky-readout-val">—</div>
+                <div id="skyOptFocalSub" class="sky-readout-sub">按当前画幅自动计算</div>
+              </div>
+              <div class="sky-readout-cell">
+                <div class="sky-readout-label">成像视场角 (FOV)</div>
+                <div id="skyCamFovVal" class="sky-readout-val">—</div>
+                <div id="skyCamFovSub" class="sky-readout-sub">等效 35mm 焦距</div>
+              </div>
+              <div class="sky-readout-cell">
+                <div class="sky-readout-label">防星轨参考快门</div>
+                <div id="skyCamShutterVal" class="sky-readout-val">—</div>
+                <div id="skyCamShutterSub" class="sky-readout-sub">无赤道仪 300 法则参考</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 此时刻星云与深空目标角度列表 -->
+          <section class="panel sky-targets-panel">
+            <div class="panel-head">
+              <h2 class="section-title">实时星云与深空目标角度</h2>
+              <div class="chart-legend" aria-hidden="true">
+                <span><i class="legend-dot is-clear"></i>地平线上</span>
+                <span><i class="legend-dot is-cloud"></i>地平线下</span>
+              </div>
+            </div>
+            <div id="skyTargetsGrid" class="sky-targets-grid"></div>
+          </section>
+        </div>
       </main>
 
       <!-- 关于、声明与赞助板块 -->
@@ -261,6 +443,39 @@
           </button>
         </div>
       </footer>
+    </div>
+
+    <!-- 全局地图选点弹层（三界面共用） -->
+    <div id="mapPickerModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mapPickerTitle" hidden>
+      <div class="modal-sheet map-picker-sheet">
+        <div class="modal-head">
+          <div>
+            <h2 id="mapPickerTitle" class="modal-title">地图选点</h2>
+            <p class="section-hint">点击地图任意位置选择观测坐标，确认后同步至霞光、拍星与 3D 星图</p>
+          </div>
+          <button id="closeMapPickerBtn" class="icon-btn" type="button" aria-label="关闭地图选点窗口">
+            <svg viewBox="0 0 24 24" class="icon" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="map-picker-bar">
+          <div id="mapPickerCoords" class="update-pill">39.9042°N, 116.4074°E</div>
+          <select id="mapPickerBasemap" class="basemap-select" aria-label="切换选点地图底图">
+            <option value="amap" selected>高德暗色</option>
+            <option value="arcgis">ArcGIS 深灰</option>
+            <option value="osm">OSM</option>
+          </select>
+        </div>
+
+        <div id="globalMapPicker" class="global-map-picker" role="region" aria-label="全局地图选点画布"></div>
+
+        <div class="map-picker-foot">
+          <button id="cancelMapPickBtn" type="button" class="sky-action-btn">取消</button>
+          <button id="confirmMapPickBtn" type="button" class="sky-action-btn is-primary">确认此坐标</button>
+        </div>
+      </div>
     </div>
 
     <!-- 赞助收款码弹层 -->
@@ -335,6 +550,8 @@
     <script src="js/stargazing.js" defer></script>
     <script src="js/lightmap.js" defer></script>
     <script src="js/charts.js" defer></script>
+    <script src="js/sky-catalog.js" defer></script>
+    <script src="js/sky3d.js" defer></script>
     <script src="js/app.js" defer></script>
   </body>
 </html>

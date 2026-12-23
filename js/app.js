@@ -12,9 +12,11 @@
   const STARGAZING = window.AfterglowStargazing;
   const LIGHTMAP = window.AfterglowLightMap;
   const CHARTS = window.AfterglowCharts;
+  const SKY3D = window.AfterglowSky3D;
+  const SKY_CATALOG = window.AfterglowSkyCatalog;
 
   const state = {
-    activeView: 'afterglow', // 'afterglow' | 'stargazing'
+    activeView: 'afterglow', // 'afterglow' | 'stargazing' | 'sky'
     city: loadSavedCity(),
     rawPayload: null,
     forecast: null,
@@ -31,6 +33,25 @@
     recentCities: loadRecentCities(),
     mapCtrl: null,
     afterglowMapCtrl: null,
+    pickerMap: null,
+    pickerBaseLayer: null,
+    pickerMarker: null,
+    pickerLatLng: null,
+    skyCtrl: null,
+    skyWheelCtrl: null,
+    skyDate: new Date(), // 默认当前实时时间
+    skyPlayRaf: null,
+    skyPlayLevel: 0, // 0=停止, 1=1x(10分/秒), 2=3x(30分/秒), 3=12x(120分/秒)
+    skyPlayLastTs: 0,
+    skyTargetsTimer: null,
+    skySelectedTarget: null,
+    skyFraming: {
+      enabled: true,
+      sensorKey: 'ff',
+      focalLength: 85,
+      orientation: 'landscape',
+      targetId: 'm42',
+    },
     radarEnabled: false,
     requestSeq: 0,
   };
@@ -40,6 +61,13 @@
     closeSearchBtn: document.getElementById('closeSearchBtn'),
     currentCityLabel: document.getElementById('currentCityLabel'),
     locateBtn: document.getElementById('locateBtn'),
+    mapPickBtn: document.getElementById('mapPickBtn'),
+    mapPickerModal: document.getElementById('mapPickerModal'),
+    closeMapPickerBtn: document.getElementById('closeMapPickerBtn'),
+    cancelMapPickBtn: document.getElementById('cancelMapPickBtn'),
+    confirmMapPickBtn: document.getElementById('confirmMapPickBtn'),
+    mapPickerCoords: document.getElementById('mapPickerCoords'),
+    mapPickerBasemap: document.getElementById('mapPickerBasemap'),
     refreshBtn: document.getElementById('refreshBtn'),
     themeBtn: document.getElementById('themeBtn'),
     statusBanner: document.getElementById('statusBanner'),
@@ -65,6 +93,38 @@
     presetCitiesChips: document.getElementById('presetCitiesChips'),
     afterglowView: document.getElementById('afterglowView'),
     stargazingView: document.getElementById('stargazingView'),
+    skyView: document.getElementById('skyView'),
+    skyHeading: document.getElementById('skyHeading'),
+    skyMetaLine: document.getElementById('skyMetaLine'),
+    skyCoordsBadge: document.getElementById('skyCoordsBadge'),
+    skyHudPhase: document.getElementById('skyHudPhase'),
+    skyHudLst: document.getElementById('skyHudLst'),
+    skyHudCam: document.getElementById('skyHudCam'),
+    skySelectionHud: document.getElementById('skySelectionHud'),
+    skyTimeDisplay: document.getElementById('skyTimeDisplay'),
+    skyDateInput: document.getElementById('skyDateInput'),
+    skyPrevDayBtn: document.getElementById('skyPrevDayBtn'),
+    skyNextDayBtn: document.getElementById('skyNextDayBtn'),
+    skyNowBtn: document.getElementById('skyNowBtn'),
+    skyPlayBtn: document.getElementById('skyPlayBtn'),
+    skyFocusPolarBtn: document.getElementById('skyFocusPolarBtn'),
+    skyFrameToggleBtn: document.getElementById('skyFrameToggleBtn'),
+    skyFocusFrameBtn: document.getElementById('skyFocusFrameBtn'),
+    skySensorSelect: document.getElementById('skySensorSelect'),
+    skyTargetSelect: document.getElementById('skyTargetSelect'),
+    skyFocalInput: document.getElementById('skyFocalInput'),
+    skyApplyOptimalBtn: document.getElementById('skyApplyOptimalBtn'),
+    skyCamAzVal: document.getElementById('skyCamAzVal'),
+    skyCamAzSub: document.getElementById('skyCamAzSub'),
+    skyCamAltVal: document.getElementById('skyCamAltVal'),
+    skyCamAltSub: document.getElementById('skyCamAltSub'),
+    skyOptFocalVal: document.getElementById('skyOptFocalVal'),
+    skyOptFocalSub: document.getElementById('skyOptFocalSub'),
+    skyCamFovVal: document.getElementById('skyCamFovVal'),
+    skyCamFovSub: document.getElementById('skyCamFovSub'),
+    skyCamShutterVal: document.getElementById('skyCamShutterVal'),
+    skyCamShutterSub: document.getElementById('skyCamShutterSub'),
+    skyTargetsGrid: document.getElementById('skyTargetsGrid'),
     starHeading: document.getElementById('starHeading'),
     starMetaLine: document.getElementById('starMetaLine'),
     starCoordsBadge: document.getElementById('starCoordsBadge'),
@@ -154,6 +214,9 @@
     try {
       localStorage.setItem(CONFIG.storageKeys.theme, next);
     } catch (_) {}
+    if (state.skyWheelCtrl) {
+      requestAnimationFrame(() => state.skyWheelCtrl.redraw());
+    }
   }
 
   function showStatus(msg, isError) {
@@ -243,6 +306,9 @@
     }
     if (state.afterglowMapCtrl && state.activeView === 'afterglow') {
       state.afterglowMapCtrl.setView(state.city.latitude, state.city.longitude);
+    }
+    if (state.skyCtrl && state.activeView === 'sky') {
+      renderSkyView();
     }
   }
 
@@ -550,13 +616,342 @@
     state.mapCtrl.invalidateSize();
   }
 
+  function formatLocalDateInput(dt) {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function formatLocalHM(dt) {
+    return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function renderSkySelectionHud(target) {
+    state.skySelectedTarget = target || null;
+    if (!els.skySelectionHud) return;
+    if (!target) {
+      els.skySelectionHud.hidden = true;
+      els.skySelectionHud.innerHTML = '';
+      return;
+    }
+    const compass = SUN ? SUN.bearingToCompass(target.azDeg) : '';
+    const altStr = `${target.altDeg >= 0 ? '+' : ''}${target.altDeg.toFixed(1)}°`;
+    const eqStr =
+      target.ra !== null && target.dec !== null && SKY3D
+        ? `RA ${SKY3D.formatRA(target.ra)} · Dec ${SKY3D.formatDec(target.dec)}`
+        : target.typeLabel;
+    els.skySelectionHud.innerHTML = `
+      <div class="sky-sel-main">
+        <div class="sky-sel-title">
+          <span>${esc(target.name)}</span>
+          ${target.code ? `<span class="sky-sel-tag">${esc(target.code)}</span>` : ''}
+          ${target.constellation ? `<span class="sky-sel-tag">${esc(target.constellation)}</span>` : ''}
+        </div>
+        <div class="sky-sel-desc">${esc(target.desc || '')}</div>
+      </div>
+      <div class="sky-sel-coords">
+        <div>方位 ${esc(compass)} ${target.azDeg.toFixed(1)}° · 仰角 ${altStr}</div>
+        <div>${esc(eqStr)} · ${target.altDeg >= 0 ? '地平线上' : '地平线下'}</div>
+      </div>
+    `;
+    els.skySelectionHud.hidden = false;
+  }
+
+  function renderSkyTargets() {
+    if (!state.skyCtrl || !els.skyTargetsGrid) return;
+    const list = state.skyCtrl.getNebulaeSnapshot(state.skyFraming.sensorKey);
+    els.skyTargetsGrid.innerHTML = list
+      .map((item) => {
+        const altText = `${item.altDeg >= 0 ? '+' : ''}${item.altDeg.toFixed(1)}°`;
+        return `
+          <button
+            type="button"
+            class="sky-target-card ${item.visible ? '' : 'is-below'} ${item.selected ? 'is-selected' : ''}"
+            data-sky-target="${esc(item.id)}"
+          >
+            <div class="sky-target-top">
+              <span class="sky-target-name">${esc(item.name)}</span>
+              <span class="sky-target-code">${esc(item.code)}</span>
+            </div>
+            <div class="sky-target-angles">
+              <span>${esc(item.compass)} ${item.azDeg.toFixed(1)}°</span>
+              <span class="sky-alt-pill">仰角 ${altText}</span>
+            </div>
+            <div class="sky-target-top">
+              <span class="sky-target-meta">${esc(item.constellation)} · ${esc(item.typeLabel)}</span>
+              <span class="sky-target-opt">适 ${item.optimalFocalMm}mm</span>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  function syncSkyTimeControls(skipWheel) {
+    const dt = state.skyDate;
+    const hm = formatLocalHM(dt);
+    const dateStr = formatLocalDateInput(dt);
+    if (els.skyTimeDisplay && els.skyTimeDisplay.textContent !== hm) {
+      els.skyTimeDisplay.textContent = hm;
+    }
+    if (
+      els.skyDateInput &&
+      document.activeElement !== els.skyDateInput &&
+      els.skyDateInput.value !== dateStr
+    ) {
+      els.skyDateInput.value = dateStr;
+    }
+    if (!skipWheel && state.skyWheelCtrl) {
+      state.skyWheelCtrl.setDate(dt);
+    }
+  }
+
+  const SKY_PLAY_LEVELS = [
+    { label: '▶ 演进', minPerSec: 0 },
+    { label: '▶ 1×', minPerSec: 10 },
+    { label: '⏩ 3×', minPerSec: 30 },
+    { label: '⏩ 12×', minPerSec: 120 },
+  ];
+
+  function stopSkyPlay() {
+    if (state.skyPlayRaf) {
+      cancelAnimationFrame(state.skyPlayRaf);
+      state.skyPlayRaf = null;
+      state.skyPlayLastTs = 0;
+    }
+    state.skyPlayLevel = 0;
+    if (els.skyPlayBtn) {
+      els.skyPlayBtn.classList.remove('is-playing');
+      els.skyPlayBtn.setAttribute('aria-pressed', 'false');
+      els.skyPlayBtn.textContent = SKY_PLAY_LEVELS[0].label;
+    }
+  }
+
+  function populateSkyTargetOptions() {
+    if (!els.skyTargetSelect || els.skyTargetSelect.options.length > 0) return;
+    const groups = [];
+    if (SKY_CATALOG && Array.isArray(SKY_CATALOG.nebulae)) {
+      groups.push({
+        label: '星云 / 银河 / 深空天体',
+        items: SKY_CATALOG.nebulae.map((n) => ({
+          id: n.id,
+          label: `${n.name} (${n.code}) · ${n.constellation}`,
+        })),
+      });
+    }
+    groups.push({
+      label: '太阳系与热门亮星',
+      items: [
+        { id: 'moon', label: '月球 (Moon)' },
+        { id: 'sun', label: '太阳 (Sun)' },
+        { id: 'polaris', label: '北极星 (Polaris)' },
+        { id: 'sirius', label: '天狼星 (Sirius)' },
+        { id: 'vega', label: '织女星 (Vega)' },
+        { id: 'betelgeuse', label: '参宿四 (Betelgeuse)' },
+      ],
+    });
+    groups.push({
+      label: '自由构图',
+      items: [{ id: 'camera', label: '跟随当前 3D 镜头中心' }],
+    });
+
+    els.skyTargetSelect.innerHTML = groups
+      .map(
+        (g) =>
+          `<optgroup label="${esc(g.label)}">${g.items
+            .map(
+              (it) =>
+                `<option value="${esc(it.id)}"${it.id === state.skyFraming.targetId ? ' selected' : ''}>${esc(it.label)}</option>`
+            )
+            .join('')}</optgroup>`
+      )
+      .join('');
+  }
+
+  function renderSkyFramingReadout() {
+    if (!state.skyCtrl || !state.skyCtrl.getFramingSnapshot) return;
+    const snap = state.skyCtrl.getFramingSnapshot();
+    if (els.skyCamAzVal) {
+      els.skyCamAzVal.textContent = `${snap.compass} ${snap.azDeg.toFixed(1)}°`;
+    }
+    if (els.skyCamAzSub) {
+      els.skyCamAzSub.textContent = `目标：${snap.targetName}${snap.targetCode ? ` (${snap.targetCode})` : ''}`;
+    }
+    if (els.skyCamAltVal) {
+      els.skyCamAltVal.textContent = `${snap.altDeg >= 0 ? '+' : ''}${snap.altDeg.toFixed(1)}°`;
+    }
+    if (els.skyCamAltSub) {
+      els.skyCamAltSub.textContent = snap.aboveHorizon
+        ? '地平线上 · 可正常取景拍摄'
+        : '地平线下 · 当前时刻被地球遮挡';
+      els.skyCamAltSub.classList.toggle('is-below', !snap.aboveHorizon);
+    }
+    if (els.skyCamFovVal) {
+      els.skyCamFovVal.textContent = `${snap.hfovDeg.toFixed(1)}° × ${snap.vfovDeg.toFixed(1)}°`;
+    }
+    if (els.skyCamFovSub) {
+      els.skyCamFovSub.textContent = `${snap.sensor.shortLabel} · 等效 ${snap.eqFocalMm}mm (${snap.orientation === 'portrait' ? '竖拍' : '横拍'})`;
+    }
+    if (els.skyOptFocalVal && snap.optimal) {
+      els.skyOptFocalVal.textContent = snap.optimal.rangeText;
+    }
+    if (els.skyOptFocalSub && snap.optimal) {
+      els.skyOptFocalSub.textContent = `建议 ${snap.optimal.recommendedMm}mm (${snap.sensor.shortLabel})`;
+    }
+    if (els.skyApplyOptimalBtn && snap.optimal) {
+      els.skyApplyOptimalBtn.dataset.optFocal = String(snap.optimal.recommendedMm);
+    }
+    if (els.skyCamShutterVal) {
+      els.skyCamShutterVal.textContent = `≤ ${snap.safeShutterSec} s`;
+    }
+    if (els.skyFrameToggleBtn) {
+      els.skyFrameToggleBtn.classList.toggle('is-active', snap.enabled);
+      els.skyFrameToggleBtn.setAttribute('aria-pressed', snap.enabled ? 'true' : 'false');
+      els.skyFrameToggleBtn.textContent = snap.enabled ? '红框标定：开' : '红框标定：关';
+    }
+  }
+
+  function applySkyFraming(patch, options) {
+    Object.assign(state.skyFraming, patch || {});
+    if (els.skySensorSelect && els.skySensorSelect.value !== state.skyFraming.sensorKey) {
+      els.skySensorSelect.value = state.skyFraming.sensorKey;
+    }
+    if (els.skyTargetSelect && els.skyTargetSelect.value !== state.skyFraming.targetId) {
+      els.skyTargetSelect.value = state.skyFraming.targetId;
+    }
+    if (els.skyFocalInput && Number(els.skyFocalInput.value) !== state.skyFraming.focalLength) {
+      els.skyFocalInput.value = String(state.skyFraming.focalLength);
+    }
+    document.querySelectorAll('[data-sky-focal]').forEach((btn) => {
+      btn.classList.toggle('is-active', Number(btn.dataset.skyFocal) === state.skyFraming.focalLength);
+    });
+    document.querySelectorAll('[data-sky-orient]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.skyOrient === state.skyFraming.orientation);
+    });
+    if (state.skyCtrl && state.skyCtrl.setFraming) {
+      state.skyCtrl.setFraming(state.skyFraming, options);
+      renderSkyFramingReadout();
+      if (options && options.autoFocus) {
+        if (state.skyCtrl.getSelectedTargetSnapshot) {
+          renderSkySelectionHud(state.skyCtrl.getSelectedTargetSnapshot());
+        }
+        renderSkyTargets();
+      }
+    }
+  }
+
+  function ensureSkyView() {
+    if (!SKY3D) return false;
+    if (state.skyCtrl) return true;
+
+    populateSkyTargetOptions();
+
+    state.skyCtrl = SKY3D.createSkyController('skyCanvas', {
+      onFrame: (info) => {
+        if (els.skyHudPhase) els.skyHudPhase.textContent = info.phaseText;
+        if (els.skyHudLst) els.skyHudLst.textContent = `恒星时 ${info.lstText}`;
+        if (els.skyHudCam) {
+          const compass = SUN ? SUN.bearingToCompass(info.camAz) : '';
+          els.skyHudCam.textContent = `${compass} ${info.camAz.toFixed(1)}° · 仰角 ${info.camAlt >= 0 ? '+' : ''}${info.camAlt.toFixed(1)}° · FOV ${Math.round(info.fov)}°`;
+        }
+        if (state.skyFraming.targetId === 'camera') {
+          renderSkyFramingReadout();
+        }
+      },
+      onSelect: (target) => {
+        renderSkySelectionHud(target);
+        renderSkyTargets();
+      },
+    });
+
+    if (SKY3D.createTimeWheelController) {
+      state.skyWheelCtrl = SKY3D.createTimeWheelController('skyTimeWheel', {
+        onInteract: () => {
+          stopSkyPlay();
+        },
+        onChange: (nextDate) => {
+          state.skyDate = nextDate;
+          renderSkyView({ skipWheel: true, throttleTargets: true });
+        },
+      });
+    }
+
+    const ok = state.skyCtrl.init(state.city.latitude, state.city.longitude, state.skyDate);
+    if (state.skyWheelCtrl) {
+      state.skyWheelCtrl.init(state.skyDate);
+    }
+    state.skyCtrl.setFraming(state.skyFraming, { autoFocus: false });
+    renderSkyFramingReadout();
+    return ok;
+  }
+
+  function scheduleSkyTargetsRender(immediate) {
+    if (immediate) {
+      if (state.skyTargetsTimer) {
+        clearTimeout(state.skyTargetsTimer);
+        state.skyTargetsTimer = null;
+      }
+      renderSkyTargets();
+      return;
+    }
+    if (state.skyTargetsTimer) return;
+    state.skyTargetsTimer = setTimeout(() => {
+      state.skyTargetsTimer = null;
+      renderSkyTargets();
+    }, 120);
+  }
+
+  function renderSkyView(options) {
+    if (!ensureSkyView()) return;
+    const skipWheel = Boolean(options && options.skipWheel);
+    const forceResize = Boolean(options && options.forceResize);
+    const throttleTargets = Boolean(options && options.throttleTargets);
+    const lat = Number(state.city.latitude);
+    const lng = Number(state.city.longitude);
+
+    state.skyCtrl.setLocation(lat, lng);
+    state.skyCtrl.setDateTime(state.skyDate);
+    if (forceResize) {
+      state.skyCtrl.resize();
+      if (state.skyWheelCtrl) state.skyWheelCtrl.resize();
+    }
+
+    if (els.skyHeading) {
+      els.skyHeading.textContent = `${state.city.name} · 3D 星空`;
+    }
+    if (els.skyMetaLine) {
+      els.skyMetaLine.textContent = `${formatLocalDateInput(state.skyDate)} ${formatLocalHM(state.skyDate)}`;
+    }
+    if (els.skyCoordsBadge) {
+      els.skyCoordsBadge.textContent = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lng).toFixed(2)}°${lng >= 0 ? 'E' : 'W'}`;
+    }
+
+    syncSkyTimeControls(skipWheel);
+
+    // 同步刷新当前选中目标的实时角度与拍摄机位指向（方位角、高度角）
+    if (state.skySelectedTarget && state.skyCtrl.getSelectedTargetSnapshot) {
+      const updated = state.skyCtrl.getSelectedTargetSnapshot();
+      if (updated) renderSkySelectionHud(updated);
+    }
+    renderSkyFramingReadout();
+
+    scheduleSkyTargetsRender(!throttleTargets);
+  }
+
+  function stepSkyMinutes(deltaMinutes) {
+    state.skyDate = new Date(state.skyDate.getTime() + deltaMinutes * 60000);
+    renderSkyView();
+  }
+
   function switchView(viewName) {
-    if (viewName !== 'afterglow' && viewName !== 'stargazing') return;
+    if (viewName !== 'afterglow' && viewName !== 'stargazing' && viewName !== 'sky') return;
     state.activeView = viewName;
     document.documentElement.setAttribute('data-view', viewName);
 
     els.afterglowView.hidden = viewName !== 'afterglow';
     els.stargazingView.hidden = viewName !== 'stargazing';
+    if (els.skyView) els.skyView.hidden = viewName !== 'sky';
 
     document.querySelectorAll('[data-view-target]').forEach((btn) => {
       const active = btn.dataset.viewTarget === viewName;
@@ -564,9 +959,15 @@
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
 
+    if (viewName !== 'sky') {
+      stopSkyPlay();
+    }
+
     if (viewName === 'stargazing') {
       ensureLightMap();
       renderStargazing();
+    } else if (viewName === 'sky') {
+      renderSkyView({ forceResize: true });
     } else if (state.forecast && state.forecast.days[state.selectedDayIndex]) {
       renderAfterglowMap(state.forecast.days[state.selectedDayIndex]);
     }
@@ -897,6 +1298,110 @@
     }
   }
 
+  function buildPickerTileLayer(key) {
+    const L = window.L;
+    if (!L) return null;
+    const t = CONFIG.endpoints.tiles;
+    if (key === 'arcgis') {
+      return L.tileLayer(t.arcgisDarkBase, { maxZoom: 16, attribution: '&copy; Esri' });
+    }
+    if (key === 'osm') {
+      return L.tileLayer(t.osmBasemap, { maxZoom: 18, className: 'dark-osm-layer', attribution: '&copy; OSM' });
+    }
+    return L.tileLayer(t.amapBasemap, {
+      subdomains: ['1', '2', '3', '4'],
+      maxZoom: 18,
+      className: 'dark-osm-layer',
+      attribution: '&copy; 高德地图',
+    });
+  }
+
+  function pickerToMapCoords(lat, lng) {
+    const baseKey = els.mapPickerBasemap ? els.mapPickerBasemap.value : 'amap';
+    if (baseKey === 'amap' && LIGHTMAP && typeof LIGHTMAP.wgs84ToGcj02 === 'function') {
+      return LIGHTMAP.wgs84ToGcj02(lat, lng);
+    }
+    return { lat, lng };
+  }
+
+  function pickerFromMapCoords(lat, lng) {
+    const baseKey = els.mapPickerBasemap ? els.mapPickerBasemap.value : 'amap';
+    if (baseKey === 'amap' && LIGHTMAP && typeof LIGHTMAP.gcj02ToWgs84 === 'function') {
+      return LIGHTMAP.gcj02ToWgs84(lat, lng);
+    }
+    return { lat, lng };
+  }
+
+  function updatePickerCoordsLabel(lat, lng) {
+    if (!els.mapPickerCoords) return;
+    els.mapPickerCoords.textContent = `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lng).toFixed(4)}°${lng >= 0 ? 'E' : 'W'}`;
+  }
+
+  function setPickerPoint(wgsLat, wgsLng) {
+    const normLat = Number(Math.max(-85, Math.min(85, wgsLat)).toFixed(4));
+    const normLng = Number((((wgsLng + 180) % 360 + 360) % 360 - 180).toFixed(4));
+    state.pickerLatLng = { lat: normLat, lng: normLng };
+    updatePickerCoordsLabel(normLat, normLng);
+    if (state.pickerMarker) {
+      const mp = pickerToMapCoords(normLat, normLng);
+      state.pickerMarker.setLatLng([mp.lat, mp.lng]);
+    }
+  }
+
+  function openMapPickerModal() {
+    if (!els.mapPickerModal) return;
+    els.mapPickerModal.hidden = false;
+
+    const L = window.L;
+    const initLat = Number(state.city.latitude) || 39.9042;
+    const initLng = Number(state.city.longitude) || 116.4074;
+    const initMapPt = pickerToMapCoords(initLat, initLng);
+
+    if (!L) {
+      const container = document.getElementById('globalMapPicker');
+      if (container) {
+        container.innerHTML = '<div style="padding:20px;color:#94a3b8;font-size:13px;">地图引擎加载失败，请使用城市搜索选择地区。</div>';
+      }
+      return;
+    }
+
+    if (!state.pickerMap) {
+      state.pickerMap = L.map('globalMapPicker', {
+        center: [initMapPt.lat, initMapPt.lng],
+        zoom: 7,
+        zoomControl: true,
+        attributionControl: false,
+      });
+      const baseKey = els.mapPickerBasemap ? els.mapPickerBasemap.value : 'amap';
+      state.pickerBaseLayer = buildPickerTileLayer(baseKey);
+      if (state.pickerBaseLayer) state.pickerBaseLayer.addTo(state.pickerMap);
+
+      state.pickerMarker = L.circleMarker([initMapPt.lat, initMapPt.lng], {
+        radius: 8,
+        color: '#ffffff',
+        weight: 2.2,
+        fillColor: '#d96b43',
+        fillOpacity: 0.95,
+      }).addTo(state.pickerMap);
+
+      state.pickerMap.on('click', (e) => {
+        const wgs = pickerFromMapCoords(e.latlng.lat, e.latlng.lng);
+        setPickerPoint(wgs.lat, wgs.lng);
+      });
+    } else {
+      state.pickerMap.setView([initMapPt.lat, initMapPt.lng], Math.max(state.pickerMap.getZoom(), 6));
+    }
+
+    setPickerPoint(initLat, initLng);
+    setTimeout(() => {
+      if (state.pickerMap) state.pickerMap.invalidateSize();
+    }, 60);
+  }
+
+  function closeMapPickerModal() {
+    if (els.mapPickerModal) els.mapPickerModal.hidden = true;
+  }
+
   function locateUser() {
     if (!navigator.geolocation) {
       showStatus('当前浏览器不支持地理定位，请点击城市名手动搜索。', true);
@@ -932,10 +1437,180 @@
 
   /* 事件绑定 */
   function bindEvents() {
-    // 界面切换（霞光 / 拍星）
+    // 界面切换（霞光 / 拍星 / 星图）
     document.querySelectorAll('[data-view-target]').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.viewTarget));
     });
+
+    // 第三界面：3D 星图图层开关、方向快捷按钮、侧边分钟滑条与目标聚焦
+    document.querySelectorAll('[data-sky-layer]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = !btn.classList.contains('is-active');
+        btn.classList.toggle('is-active', next);
+        btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+        if (state.skyCtrl) state.skyCtrl.setLayer(btn.dataset.skyLayer, next);
+      });
+    });
+
+    document.querySelectorAll('[data-sky-dir]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-sky-dir], #skyFocusPolarBtn').forEach((b) =>
+          b.classList.toggle('is-active', b === btn)
+        );
+        const [az, alt] = btn.dataset.skyDir.split(',').map(Number);
+        if (state.skyCtrl) state.skyCtrl.lookAtDirection(az, alt);
+      });
+    });
+
+    if (els.skyFocusPolarBtn) {
+      els.skyFocusPolarBtn.addEventListener('click', () => {
+        document.querySelectorAll('[data-sky-dir], #skyFocusPolarBtn').forEach((b) =>
+          b.classList.toggle('is-active', b === els.skyFocusPolarBtn)
+        );
+        const polarChip = document.querySelector('[data-sky-layer="polarAxis"]');
+        if (polarChip) {
+          polarChip.classList.add('is-active');
+          polarChip.setAttribute('aria-pressed', 'true');
+        }
+        if (state.skyCtrl && state.skyCtrl.focusPolarAxis) {
+          state.skyCtrl.focusPolarAxis();
+        }
+      });
+    }
+
+    if (els.skyDateInput) {
+      els.skyDateInput.addEventListener('change', () => {
+        if (!els.skyDateInput.value) return;
+        const [y, m, d] = els.skyDateInput.value.split('-').map(Number);
+        const dt = new Date(state.skyDate.getTime());
+        dt.setFullYear(y, m - 1, d);
+        state.skyDate = dt;
+        renderSkyView();
+      });
+    }
+
+    if (els.skyPrevDayBtn) {
+      els.skyPrevDayBtn.addEventListener('click', () => stepSkyMinutes(-1440));
+    }
+    if (els.skyNextDayBtn) {
+      els.skyNextDayBtn.addEventListener('click', () => stepSkyMinutes(1440));
+    }
+
+    document.querySelectorAll('[data-sky-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopSkyPlay();
+        stepSkyMinutes(Number(btn.dataset.skyStep));
+      });
+    });
+
+    if (els.skyNowBtn) {
+      els.skyNowBtn.addEventListener('click', () => {
+        stopSkyPlay();
+        state.skyDate = new Date();
+        renderSkyView();
+      });
+    }
+
+    if (els.skyPlayBtn) {
+      els.skyPlayBtn.addEventListener('click', () => {
+        const nextLevel = (state.skyPlayLevel + 1) % SKY_PLAY_LEVELS.length;
+        if (nextLevel === 0) {
+          stopSkyPlay();
+          return;
+        }
+        state.skyPlayLevel = nextLevel;
+        els.skyPlayBtn.classList.add('is-playing');
+        els.skyPlayBtn.setAttribute('aria-pressed', 'true');
+        els.skyPlayBtn.textContent = SKY_PLAY_LEVELS[nextLevel].label;
+
+        if (!state.skyPlayRaf) {
+          state.skyPlayLastTs = performance.now();
+          const stepPlay = (nowTs) => {
+            if (!state.skyPlayRaf || state.skyPlayLevel === 0) return;
+            const dtSec = Math.min(0.08, Math.max(0, (nowTs - state.skyPlayLastTs) / 1000));
+            state.skyPlayLastTs = nowTs;
+            const speedMsPerSec = SKY_PLAY_LEVELS[state.skyPlayLevel].minPerSec * 60 * 1000;
+            state.skyDate = new Date(state.skyDate.getTime() + dtSec * speedMsPerSec);
+            renderSkyView({ throttleTargets: true });
+            state.skyPlayRaf = requestAnimationFrame(stepPlay);
+          };
+          state.skyPlayRaf = requestAnimationFrame(stepPlay);
+        }
+      });
+    }
+
+    // 拍摄构图与机位计算工具事件绑定
+    if (els.skyFrameToggleBtn) {
+      els.skyFrameToggleBtn.addEventListener('click', () => {
+        const next = !state.skyFraming.enabled;
+        applySkyFraming({ enabled: next }, { autoFocus: next });
+      });
+    }
+
+    if (els.skyFocusFrameBtn) {
+      els.skyFocusFrameBtn.addEventListener('click', () => {
+        applySkyFraming({ enabled: true }, { autoFocus: true });
+      });
+    }
+
+    if (els.skySensorSelect) {
+      els.skySensorSelect.addEventListener('change', () => {
+        applySkyFraming({ sensorKey: els.skySensorSelect.value, enabled: true }, { autoFocus: false });
+        renderSkyTargets();
+      });
+    }
+
+    if (els.skyApplyOptimalBtn) {
+      els.skyApplyOptimalBtn.addEventListener('click', () => {
+        const rec = Number(els.skyApplyOptimalBtn.dataset.optFocal);
+        if (Number.isFinite(rec) && rec >= 8) {
+          applySkyFraming({ focalLength: rec, enabled: true }, { autoFocus: state.skyFraming.targetId !== 'camera' });
+        }
+      });
+    }
+
+    if (els.skyTargetSelect) {
+      els.skyTargetSelect.addEventListener('change', () => {
+        applySkyFraming({ targetId: els.skyTargetSelect.value, enabled: true }, { autoFocus: true });
+      });
+    }
+
+    if (els.skyFocalInput) {
+      els.skyFocalInput.addEventListener('input', () => {
+        const val = Number(els.skyFocalInput.value);
+        if (Number.isFinite(val) && val >= 8 && val <= 2500) {
+          applySkyFraming({ focalLength: val, enabled: true }, { autoFocus: false });
+        }
+      });
+    }
+
+    document.querySelectorAll('[data-sky-focal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applySkyFraming(
+          { focalLength: Number(btn.dataset.skyFocal), enabled: true },
+          { autoFocus: state.skyFraming.targetId !== 'camera' }
+        );
+      });
+    });
+
+    document.querySelectorAll('[data-sky-orient]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applySkyFraming({ orientation: btn.dataset.skyOrient, enabled: true }, { autoFocus: false });
+      });
+    });
+
+    if (els.skyTargetsGrid) {
+      els.skyTargetsGrid.addEventListener('click', (e) => {
+        const card = e.target.closest('[data-sky-target]');
+        if (!card || !state.skyCtrl) return;
+        const targetId = card.dataset.skyTarget;
+        if (state.skyFraming.enabled) {
+          applySkyFraming({ targetId }, { autoFocus: true });
+        } else {
+          state.skyCtrl.focusTarget(targetId);
+        }
+      });
+    }
 
     // 光污染地图图层与透明度控制
     document.querySelectorAll('[data-map-layer]').forEach((btn) => {
@@ -1041,9 +1716,66 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (!els.searchModal.hidden) closeSearchModal();
+        if (els.mapPickerModal && !els.mapPickerModal.hidden) closeMapPickerModal();
         if (els.sponsorModal && !els.sponsorModal.hidden) els.sponsorModal.hidden = true;
       }
     });
+
+    if (els.mapPickBtn) {
+      els.mapPickBtn.addEventListener('click', openMapPickerModal);
+    }
+    if (els.closeMapPickerBtn) {
+      els.closeMapPickerBtn.addEventListener('click', closeMapPickerModal);
+    }
+    if (els.cancelMapPickBtn) {
+      els.cancelMapPickBtn.addEventListener('click', closeMapPickerModal);
+    }
+    if (els.mapPickerModal) {
+      els.mapPickerModal.addEventListener('click', (e) => {
+        if (e.target === els.mapPickerModal) closeMapPickerModal();
+      });
+    }
+    if (els.mapPickerBasemap) {
+      els.mapPickerBasemap.addEventListener('change', () => {
+        if (!state.pickerMap) return;
+        if (state.pickerBaseLayer) state.pickerMap.removeLayer(state.pickerBaseLayer);
+        state.pickerBaseLayer = buildPickerTileLayer(els.mapPickerBasemap.value);
+        if (state.pickerBaseLayer) state.pickerBaseLayer.addTo(state.pickerMap);
+        if (state.pickerLatLng) {
+          const mp = pickerToMapCoords(state.pickerLatLng.lat, state.pickerLatLng.lng);
+          if (state.pickerMarker) state.pickerMarker.setLatLng([mp.lat, mp.lng]);
+          state.pickerMap.panTo([mp.lat, mp.lng], { animate: false });
+        }
+      });
+    }
+    if (els.confirmMapPickBtn) {
+      els.confirmMapPickBtn.addEventListener('click', () => {
+        if (!state.pickerLatLng) {
+          closeMapPickerModal();
+          return;
+        }
+        const { lat, lng } = state.pickerLatLng;
+        state.city = {
+          name: `地图选点 (${lat.toFixed(2)}, ${lng.toFixed(2)})`,
+          admin1: '',
+          country: '',
+          countryCode: '',
+          latitude: lat,
+          longitude: lng,
+          timezone: 'auto',
+        };
+        if (els.currentCityLabel) {
+          els.currentCityLabel.textContent = state.city.name;
+        }
+        state.selectedDayIndex = 0;
+        state.selectedNightIndex = 0;
+        closeMapPickerModal();
+        if (state.activeView === 'sky') {
+          renderSkyView();
+        }
+        loadForecast({ forceRefresh: false });
+      });
+    }
 
     if (els.openSponsorBtn && els.sponsorModal) {
       els.openSponsorBtn.addEventListener('click', () => {
