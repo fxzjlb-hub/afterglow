@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0e11" />
+  <title>光影工具箱 · PhotoToolbox</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c0e11'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23eef1f5' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23ff6b2b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button
+          type="button"
+          class="mobile-menu-btn"
+          id="mobileMenuBtn"
+          aria-label="打开工具菜单"
+          aria-expanded="false"
+          aria-controls="toolNavDrawer"
+        >
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+          <span>工具</span>
+        </button>
+
+        <button type="button" class="brand brand-btn" id="brandHomeBtn" title="返回工具箱主页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22">
+            <circle cx="16" cy="16" r="12.5" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.9" />
+            <path d="M16 3.5 L21.5 14 M26.8 9.8 L16.2 14.5 M26.8 22.2 L17.5 18.2 M16 28.5 L10.5 18 M5.2 22.2 L15.8 17.5 M5.2 9.8 L14.5 13.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity="0.55" />
+            <circle cx="16" cy="16" r="3.4" fill="var(--accent)" />
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-title">光影工具箱</span>
+          <span class="brand-sub">PHOTOTOOLBOX</span>
+        </span>
+      </button>
+      </div>
+
+      <div class="topbar-meta">
+        <span class="active-tool-pill" id="activeToolBadge">工具主页</span>
+        <button
+          type="button"
+          class="icon-btn"
+          id="themeToggle"
+          title="切换暗房 / 户外强光模式"
+          aria-label="切换暗房 / 户外强光模式"
+        >
+          <span class="theme-icon" id="themeIcon" aria-hidden="true">☀</span>
+          <span class="theme-label" id="themeLabel">强光模式</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 移动端抽屉遮罩 -->
+    <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
+
+    <div class="workspace-frame">
+      <!-- 侧边栏（桌面常驻 / 移动端点击按钮弹出） -->
+      <nav class="tool-nav" id="toolNavDrawer" aria-label="摄影工具切换">
+        <div class="drawer-header">
+          <span class="drawer-title">全部工具</span>
+          <button type="button" class="drawer-close-btn" id="mobileMenuClose" aria-label="关闭工具菜单">×</button>
+        </div>
+        <div class="nav-group-label">总览</div>
+        <div class="nav-list" id="homeNav"></div>
+        <div class="nav-group-label nav-group-secondary" id="readyToolsLabel">摄影工具</div>
+        <div class="nav-list" id="readyToolsNav"></div>
+        <div class="nav-footer-note">
+          <div class="status-dot-row">
+            <span class="status-dot"></span>
+            <span>纯静态 · 离线可用</span>
+          </div>
+          <p class="nav-hint">内置多款现场高频摄影工具，点击即用。</p>
+        </div>
+      </nav>
+
+      <!-- 主视口 -->
+      <main class="main-view" id="toolMount" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- 核心与工具模块 -->
+  <script src="./core/exposure-math.js"></script>
+  <script src="./core/app.js"></script>
+  <script src="./tools/home.js"></script>
+  <script src="./tools/nd-calculator.js"></script>
+  <script src="./tools/dof-calculator.js"></script>
+  <script src="./tools/timelapse-calculator.js"></script>
+  <script src="./tools/astro-calculator.js"></script>
+  <script src="./tools/equiv-focal.js"></script>
+  <script src="./tools/skylight-link.js"></script>
+  <script>
+    window.PhotoToolbox.boot();
+  </script>
+</body>
+</html>
